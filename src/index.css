@@ -16,6 +16,9 @@
      the raw desktop with no blur behind it. */
   --surface-solid: #101114;
   --elev-solid: #15161B;
+  /* Overlay base: noticeably more opaque than the main-window glass so quick-
+     glance text is readable, while Acrylic still shows through. */
+  --overlay-bg: rgba(17, 18, 23, 0.72);
   --text: #ECECEF;
   --text-2: #8F94A0;
   --text-3: #585D68;
@@ -70,6 +73,7 @@
   --well-line: #CBD5E1;
   --surface-solid: #FFFFFF;
   --elev-solid: #F1F5F9;
+  --overlay-bg: rgba(255, 255, 255, 0.78);
   --text: #0F172A;
   --text-2: #334155;
   --text-3: #64748B;
@@ -220,7 +224,10 @@ input, textarea, select, button {
   height: 100%;
   border-radius: var(--r-popup);
   overflow: hidden;
-  background: var(--glass-bg);
+  /* One uniform base for the whole overlay (list + preview + bars): more
+     solid than --glass-bg so text stays readable, still lets the native
+     Acrylic blur show through. */
+  background: var(--overlay-bg);
   border: 1px solid var(--line);
   box-shadow: 0 12px 40px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
   display: flex;
@@ -1708,7 +1715,9 @@ section:last-child {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  /* Inherits the overlay root background so left list and right preview are
+     the exact same tone — no double-layered darker right side. */
+  background: transparent;
   border-left: 1px solid var(--line);
   /* Single crisp reveal: width + quick fade, no translate slide */
   transition: flex-basis 130ms var(--ease-out),
