@@ -7,6 +7,7 @@ import { collectionColorFor, normalizeCollectionColor } from '../utils/collectio
 import { ClipPreview, ClipMetaStrip, getQrCopyLabel, getSpecificTypeLabel, isMarkdownContent, appDisplayName } from './ClipPreview';
 import { getActionsForClip, getPasteActionsForClip, handleClipKeyDown, ClipActionHandlers } from '../utils/clipActions';
 import { SnippetsView } from './SnippetsView';
+import { AppIcon } from './AppIcon';
 import {
   SearchIcon,
   AllIcon,
@@ -154,6 +155,9 @@ const EnlargedRow = memo(function EnlargedRow({
           <DragHandleIcon />
         </div>
         <div className="row-meta">
+          <span className="row-app" title={item.source_app ? `Copied from ${appDisplayName(item.source_app)}` : undefined}>
+            <AppIcon app={item.source_app} />
+          </span>
           <span className="row-time">{formatTimeAgo(item.created_at)}</span>
           <span className="row-size">{formatBytes(item.file_size)}</span>
         </div>

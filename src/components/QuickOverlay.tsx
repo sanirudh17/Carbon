@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ClipItem, HotkeyStatus, AppSettings, Collection, Snippet } from '../types';
 import { ClipPreview, ClipMetaStrip, getSpecificTypeLabel, isMarkdownContent, appDisplayName } from './ClipPreview';
+import { AppIcon } from './AppIcon';
 import { getActionsForClip, handleClipKeyDown, ClipActionHandlers } from '../utils/clipActions';
 import { collectionColorFor, normalizeCollectionColor } from '../utils/collections';
 import {
@@ -137,6 +138,9 @@ const OverlayRow = memo(function OverlayRow({
 
       <div className="row-right">
         <div className="row-meta">
+          <span className="row-app" title={item.source_app ? `Copied from ${appDisplayName(item.source_app)}` : undefined}>
+            <AppIcon app={item.source_app} />
+          </span>
           <span className="row-time">{formatTimeAgo(item.created_at)}</span>
         </div>
       </div>

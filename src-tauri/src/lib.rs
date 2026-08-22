@@ -1,3 +1,4 @@
+mod app_icons;
 mod clipboard_watcher;
 mod db;
 mod expansion;
@@ -8,6 +9,7 @@ mod paste;
 mod sensitive;
 mod settings;
 mod titles;
+mod vibrancy;
 
 use clipboard_watcher::ClipboardWatcher;
 use db::{ClipItem, Collection, DbState, DbStats, Snippet};
@@ -985,6 +987,12 @@ pub fn run() {
 
             settings::set_autostart(settings_state.get().start_with_windows).ok();
 
+            // Native translucency: Mica on Win11 (preferred), Acrylic on Win10
+            // with a resize/drag mitigation watchdog. Applied to the Enlarged
+            // Window ("main") and the Quick Overlay ("overlay") only.
+            let dark = settings_state.get().theme != "light";
+            vibrancy::init(app, dark);
+
             let paste_queue = Arc::new(Mutex::new(VecDeque::new()));
 
             app.manage(AppState {
@@ -1034,6 +1042,12 @@ pub fn run() {
                 api.prevent_close();
                 window.hide().ok();
             }
+            WindowEvent::Resized(_) => {
+                // Feed the Acrylic suspend/reapply watchdog during drag/resize.
+                if window.label() == "main" {
+                    vibrancy::note_resize(window);
+                }
+            }
             WindowEvent::Focused(focused) => {
                 paste::log_diag(&format!(
                     "[WINDOW_EVENT] label='{}', Focused={}. Current FG: {}",
@@ -1068,6 +1082,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_today_clips,
             get_all_clips,
+            app_icons::get_app_icon,
             paste_clip,
             queue_paste_next,
             copy_clip,

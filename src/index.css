@@ -1,6 +1,9 @@
 /* ═══════════ Carbon Tokens & Base Styles ═══════════ */
 :root {
   --bg0: #0C0D10;
+  /* Frosted glass over native Mica/Acrylic vibrancy (Enlarged Window +
+     Quick Overlay). Inner panels stay opaque by design. */
+  --glass-bg: rgba(13, 14, 18, 0.78);
   --surface: #101114;
   --elev: #15161B;
   --elev-hover: #1C1E24;
@@ -52,6 +55,7 @@
 
 [data-theme="light"] {
   --bg0: #EBF0F5;
+  --glass-bg: rgba(245, 246, 249, 0.84);
   --surface: #FFFFFF;
   --elev: #F1F5F9;
   --elev-hover: #E2E8F0;
@@ -126,6 +130,26 @@ input, textarea, select, button {
   height: 6px;
 }
 
+.app-icon {
+  border-radius: 4px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+}
+
+.row-app {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 7px;
+  opacity: 0.95;
+}
+
+.meta-value .app-icon {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 5px;
+}
+
 ::-webkit-scrollbar-thumb {
   background: #26282E;
   border-radius: 4px;
@@ -189,7 +213,7 @@ input, textarea, select, button {
   height: 100%;
   border-radius: var(--r-popup);
   overflow: hidden;
-  background: var(--bg0);
+  background: var(--glass-bg);
   border: 1px solid var(--line);
   box-shadow: 0 12px 40px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
   display: flex;
@@ -601,7 +625,7 @@ input, textarea, select, button {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  background: var(--bg0);
+  background: var(--glass-bg);
   display: flex;
   border: 1px solid var(--line);
   outline: none;

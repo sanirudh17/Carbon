@@ -119,7 +119,7 @@ export function App() {
 
   // 3. Dev / Browser Mode (all-in-one interactive test preview)
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', background: 'var(--bg0)' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', background: 'var(--glass-bg)' }}>
       <div
         className="canvas-head"
         style={{

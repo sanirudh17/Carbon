@@ -1,5 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { AppIcon } from './AppIcon';
+
 import { ClipItem, ContentType } from '../types';
 import { getTypeColor, LockIcon, EyeIcon, EyeOffIcon } from './Icons';
 
@@ -773,6 +775,7 @@ export const ClipMetaStrip: React.FC<{ item: ClipItem; onFilterByApp?: (app: str
           }}
           title={onFilterByApp && item.source_app ? `Filter by ${appName}` : undefined}
         >
+          <AppIcon app={item.source_app} size={14} />
           {appName}
         </span>
       </div>

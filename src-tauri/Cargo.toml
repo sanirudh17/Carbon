@@ -36,6 +36,7 @@ windows = { version = "0.58", features = [
     "Win32_System_Com",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
+    "Win32_System_Diagnostics_ToolHelp",
 ] }
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
@@ -43,6 +44,7 @@ image = "0.25"
 base64 = "0.22"
 directories = "5"
 lazy_static = "1.4"
+window-vibrancy = "0.5"
 log = "0.4"
 env_logger = "0.11"
 html2md = "0.2.15"
