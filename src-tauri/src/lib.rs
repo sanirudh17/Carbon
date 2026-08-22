@@ -400,6 +400,8 @@ fn save_settings(
         expansion::set_hook_enabled(current.snippet_expansion_enabled);
     }
     let _ = app.emit("settings-updated", &current);
+    // Acrylic tint / Mica shade follow the theme.
+    vibrancy::refresh_theme(&app, current.theme != "light");
     let _ = app.emit("expansion-status-changed", expansion::get_expansion_status());
     let _ = app.emit("clipboard-updated", ());
     Ok(())

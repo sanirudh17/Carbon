@@ -32,27 +32,30 @@ impl VibrancyState {
     }
 }
 
-const ACRYLIC_TINT: (u8, u8, u8, u8) = (12, 13, 16, 150);
-const LIGHT_ACRYLIC_TINT: (u8, u8, u8, u8) = (243, 244, 247, 165);
+// Light tints on purpose: the whole point is seeing the blurred screen
+// behind the window; heavier alphas collapse back to a solid look.
+const ACRYLIC_TINT: (u8, u8, u8, u8) = (12, 13, 16, 100);
+const LIGHT_ACRYLIC_TINT: (u8, u8, u8, u8) = (243, 244, 247, 115);
 
-/// Apply native window vibrancy to a window: Mica on Windows 11 (preferred),
-/// falling back to Acrylic on Windows 10. Returns the material applied.
+/// Apply native window vibrancy to a window: Acrylic first (true see-through
+/// blur of the content behind — the look users expect), falling back to
+/// Mica when Acrylic is unavailable. Returns the material applied.
 pub fn apply_window_vibrancy(window: &WebviewWindow, dark: bool) -> Option<Material> {
-    // Mica first — the same material Windows' own apps (Explorer, Settings)
-    // use, composited by DWM essentially for free.
-    if window_vibrancy::apply_mica(window, Some(dark)).is_ok() {
-        set_material(window, Some(Material::Mica));
-        paste_log(window, "mica");
-        return Some(Material::Mica);
-    }
-    // Windows 10 fallback: Acrylic. Known to lag during resize/drag; the
-    // watchdog below suspends it for the duration of the interaction.
+    // Acrylic first — actual backdrop blur like macOS vibrancy/Tincast.
+    // Known to lag during resize/drag; the watchdog below suspends it for
+    // the duration of the interaction.
     let tint = if dark { ACRYLIC_TINT } else { LIGHT_ACRYLIC_TINT };
     if window_vibrancy::apply_acrylic(window, Some(tint)).is_ok() {
         set_material(window, Some(Material::Acrylic));
         paste_log(window, "acrylic");
         start_resize_watchdog(window.clone());
         return Some(Material::Acrylic);
+    }
+    // Fallback: Mica. Smooth and cheap, but only subtly wallpaper-tinted.
+    if window_vibrancy::apply_mica(window, Some(dark)).is_ok() {
+        set_material(window, Some(Material::Mica));
+        paste_log(window, "mica");
+        return Some(Material::Mica);
     }
     set_material(window, None);
     paste_log(window, "none");
@@ -71,6 +74,15 @@ pub fn reapply_window_vibrancy(window: &WebviewWindow, dark: bool) {
             let _ = window_vibrancy::apply_acrylic(window, Some(tint));
         }
         None => {}
+    }
+}
+
+/// Re-tint all vibrancy windows after a theme change.
+pub fn refresh_theme(app: &tauri::AppHandle, dark: bool) {
+    for label in ["main", "overlay"] {
+        if let Some(w) = app.get_webview_window(label) {
+            reapply_window_vibrancy(&w, dark);
+        }
     }
 }
 
