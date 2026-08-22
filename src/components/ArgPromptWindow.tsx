@@ -135,7 +135,7 @@ export const ArgPromptWindow: React.FC = () => {
         <div
           style={{
             width: 440,
-            background: 'var(--surface)',
+            background: 'var(--surface-solid)',
             border: '1px solid var(--line)',
             borderRadius: 12,
             boxShadow: '0 16px 40px rgba(0,0,0,0.38)',
@@ -172,7 +172,7 @@ export const ArgPromptWindow: React.FC = () => {
       <div
         style={{
           width: 440,
-          background: 'var(--surface)',
+          background: 'var(--surface-solid)',
           border: '1px solid var(--line)',
           borderRadius: 12,
           boxShadow: '0 16px 40px rgba(0,0,0,0.38)',
@@ -222,7 +222,7 @@ export const ArgPromptWindow: React.FC = () => {
               padding: '8px 10px',
               borderRadius: 8,
               border: '1px solid var(--line)',
-              background: 'var(--elev)',
+              background: 'var(--elev-solid)',
               color: 'var(--text)',
               fontSize: 13,
               outline: 'none',

@@ -76,7 +76,7 @@ export const ExpansionPill: React.FC = () => {
           gap: 10,
           padding: '10px 18px 10px 14px',
           borderRadius: 999,
-          background: 'color-mix(in srgb, var(--surface, #1e1e24) 96%, transparent)',
+          background: 'color-mix(in srgb, var(--surface-solid, #1e1e24) 96%, transparent)',
           backdropFilter: 'blur(20px)',
           WebkitBackdropFilter: 'blur(20px)',
           border: '1px solid var(--line, rgba(255,255,255,0.12))',

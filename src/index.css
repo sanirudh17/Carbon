@@ -1,16 +1,21 @@
 /* ═══════════ Carbon Tokens & Base Styles ═══════════ */
 :root {
-  --bg0: #0C0D10;
-  /* Frosted glass over native Mica/Acrylic vibrancy (Enlarged Window +
-     Quick Overlay). Inner panels stay opaque by design. */
-  --glass-bg: rgba(13, 14, 18, 0.78);
-  --surface: #101114;
-  --elev: #15161B;
-  --elev-hover: #1C1E24;
+  --bg0: rgba(10, 11, 14, 0.68);
+  /* Full-frost design: every surface is translucent so the native Mica/Acrylic
+     vibrancy (Enlarged Window + Quick Overlay) shows through all panels. */
+  --glass-bg: rgba(13, 14, 18, 0.38);
+  --surface: rgba(16, 17, 20, 0.5);
+  --elev: rgba(28, 30, 36, 0.62);
+  --elev-hover: rgba(40, 43, 51, 0.72);
   --line: #23252C;
   --line-soft: #1B1D22;
-  --well-bg: #15161B;
+  --well-bg: rgba(24, 26, 31, 0.58);
   --well-line: #33353C;
+  /* Opaque counterparts for windows WITHOUT native vibrancy (pill, argprompt):
+     they sit on a fully transparent window, so translucency there would show
+     the raw desktop with no blur behind it. */
+  --surface-solid: #101114;
+  --elev-solid: #15161B;
   --text: #ECECEF;
   --text-2: #8F94A0;
   --text-3: #585D68;
@@ -54,15 +59,17 @@
 }
 
 [data-theme="light"] {
-  --bg0: #EBF0F5;
-  --glass-bg: rgba(245, 246, 249, 0.84);
-  --surface: #FFFFFF;
-  --elev: #F1F5F9;
-  --elev-hover: #E2E8F0;
+  --bg0: rgba(228, 233, 239, 0.7);
+  --glass-bg: rgba(245, 246, 249, 0.45);
+  --surface: rgba(255, 255, 255, 0.6);
+  --elev: rgba(241, 245, 249, 0.68);
+  --elev-hover: rgba(226, 232, 240, 0.78);
   --line: #CBD5E1;
   --line-soft: #E2E8F0;
-  --well-bg: #F1F5F9;
+  --well-bg: rgba(241, 245, 249, 0.62);
   --well-line: #CBD5E1;
+  --surface-solid: #FFFFFF;
+  --elev-solid: #F1F5F9;
   --text: #0F172A;
   --text-2: #334155;
   --text-3: #64748B;
