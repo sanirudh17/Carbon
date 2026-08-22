@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, Listener, Manager, State, WebviewWindow, WindowEvent,
 };
 
 struct AppState {
@@ -525,10 +525,6 @@ fn set_overlay_preview(
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
         };
-        // Same white-flash rule as the hotkey path: no Acrylic while the
-        // window animates. Reapplied after the final frame settles.
-        crate::vibrancy::clear_overlay(&window);
-        let dark = state.settings.get().theme != "light";
         if let Ok(hwnd) = window.hwnd() {
             let h_raw: isize = hwnd.0 as isize;
             let (fx, fy, fw, fh) = if let (Ok(old_pos), Ok(old_size)) =
@@ -552,7 +548,6 @@ fn set_overlay_preview(
             let gen = ANIM_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let total_ms: u64 = 150;
             let steps: u32 = 9;
-            let anim_win = window.clone();
             std::thread::spawn(move || {
                 let h = HWND(h_raw as *mut _);
                 for i in 1..=steps {
@@ -587,16 +582,12 @@ fn set_overlay_preview(
                             SWP_NOACTIVATE | SWP_NOZORDER,
                         );
                     }
-                    // Window is stationary again — restore Acrylic/Mica.
-                    crate::vibrancy::reapply_overlay(&anim_win, dark);
                 }
             });
         }
     }
     #[cfg(not(windows))]
     {
-        crate::vibrancy::clear_overlay(&window);
-        let dark = state.settings.get().theme != "light";
         window
             .set_size(tauri::Size::Physical(tauri::PhysicalSize {
                 width: w_phys,
@@ -610,7 +601,6 @@ fn set_overlay_preview(
                 y: pos_y,
             }))
             .map_err(|e| e.to_string())?;
-        crate::vibrancy::reapply_overlay(&window, dark);
     }
     let _ = app_handle.emit("preview-toggled", enabled);
     Ok(())
@@ -1003,6 +993,26 @@ pub fn run() {
             // Window ("main") and the Quick Overlay ("overlay") only.
             let dark = settings_state.get().theme != "light";
             vibrancy::init(app, dark);
+
+            // Prewarm the hidden windows' first WebView2 present once the UI
+            // is up: an un-presented surface renders white on the first show
+            // (the "initial press flashes" bug). See vibrancy::prewarm_first_paint.
+            {
+                let handle = app_handle.clone();
+                app.listen("carbon-ui-ready", move |_| {
+                    static DONE: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        // Small buffer so the first layout/paint has settled.
+                        std::thread::sleep(std::time::Duration::from_millis(350));
+                        vibrancy::prewarm_first_paint(&handle);
+                    });
+                });
+            }
 
             let paste_queue = Arc::new(Mutex::new(VecDeque::new()));
 

@@ -86,21 +86,44 @@ pub fn refresh_theme(app: &tauri::AppHandle, dark: bool) {
     }
 }
 
-/// Acrylic must never be active while a window is being moved or resized:
-/// DWM paints the acrylic backdrop white until it recomposes, which shows as
-/// a ~1s white flash on every Quick Overlay hotkey press. Call this BEFORE
-/// any set_size/set_position on the (hidden) overlay, then reapply_overlay()
-/// once the window is shown and stationary.
-pub fn clear_overlay(window: &WebviewWindow) {
-    let _ = window_vibrancy::clear_acrylic(window);
-}
-
-/// Re-apply the overlay's material (Acrylic first, Mica fallback) after a
-/// show/geometry change has settled.
-pub fn reapply_overlay(window: &WebviewWindow, dark: bool) {
-    let tint = if dark { ACRYLIC_TINT } else { LIGHT_ACRYLIC_TINT };
-    if window_vibrancy::apply_acrylic(window, Some(tint)).is_err() {
-        let _ = window_vibrancy::apply_mica(window, Some(dark));
+/// Force each hidden window's WebView2 to present its first frame while the
+/// user can't see it. An un-presented surface renders as a white rectangle
+/// the first time the window is shown (the "initial hotkey press flashes"
+/// bug). The windows are parked off-screen and shown WITHOUT activation
+/// (SW_SHOWNOACTIVATE), then hidden and restored — nothing visible on screen.
+pub fn prewarm_first_paint(app: &tauri::AppHandle) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
+    for label in ["main", "overlay"] {
+        let Some(win) = app.get_webview_window(label) else {
+            continue;
+        };
+        if win.is_visible().unwrap_or(false) {
+            continue;
+        }
+        let Ok(hwnd) = win.hwnd() else {
+            continue;
+        };
+        let orig = win.outer_position().ok();
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+            x: -32000,
+            y: -32000,
+        }));
+        let h_raw: isize = hwnd.0 as isize;
+        let h = HWND(h_raw as *mut _);
+        unsafe {
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+        if let Some(p) = orig {
+            let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+                x: p.x,
+                y: p.y,
+            }));
+        }
     }
 }
 
