@@ -1,4 +1,3 @@
-mod app_icons;
 mod clipboard_watcher;
 mod db;
 mod expansion;
@@ -1084,7 +1083,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_today_clips,
             get_all_clips,
-            app_icons::get_app_icon,
             paste_clip,
             queue_paste_next,
             copy_clip,

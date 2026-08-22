@@ -141,26 +141,6 @@ input, textarea, select, button {
   height: 6px;
 }
 
-.app-icon {
-  border-radius: 4px;
-  object-fit: contain;
-  display: block;
-  flex-shrink: 0;
-}
-
-.row-app {
-  display: inline-flex;
-  align-items: center;
-  margin-right: 7px;
-  opacity: 0.95;
-}
-
-.meta-value .app-icon {
-  display: inline-block;
-  vertical-align: -2px;
-  margin-right: 5px;
-}
-
 ::-webkit-scrollbar-thumb {
   background: #26282E;
   border-radius: 4px;
@@ -4155,7 +4135,10 @@ section:last-child {
   width: 0;
   overflow: hidden;
   flex-shrink: 0;
-  background: var(--surface);
+  /* Transparent on purpose: it sits inside .enlarged-main which already has
+     the --surface background. A second --surface here double-darkens the pane
+     the moment a snippet is selected. */
+  background: transparent;
   border-left: 1px solid var(--line);
   transition: width 200ms var(--ease-out);
 }
