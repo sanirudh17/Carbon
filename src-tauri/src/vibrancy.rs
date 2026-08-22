@@ -86,6 +86,24 @@ pub fn refresh_theme(app: &tauri::AppHandle, dark: bool) {
     }
 }
 
+/// Acrylic must never be active while a window is being moved or resized:
+/// DWM paints the acrylic backdrop white until it recomposes, which shows as
+/// a ~1s white flash on every Quick Overlay hotkey press. Call this BEFORE
+/// any set_size/set_position on the (hidden) overlay, then reapply_overlay()
+/// once the window is shown and stationary.
+pub fn clear_overlay(window: &WebviewWindow) {
+    let _ = window_vibrancy::clear_acrylic(window);
+}
+
+/// Re-apply the overlay's material (Acrylic first, Mica fallback) after a
+/// show/geometry change has settled.
+pub fn reapply_overlay(window: &WebviewWindow, dark: bool) {
+    let tint = if dark { ACRYLIC_TINT } else { LIGHT_ACRYLIC_TINT };
+    if window_vibrancy::apply_acrylic(window, Some(tint)).is_err() {
+        let _ = window_vibrancy::apply_mica(window, Some(dark));
+    }
+}
+
 /// Record that a resize/drag interaction is in progress (called from
 /// WindowEvent::Resized, which fires continuously during the interaction).
 pub fn note_resize(window: &tauri::Window) {

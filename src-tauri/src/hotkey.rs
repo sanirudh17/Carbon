@@ -71,6 +71,9 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
             let scale_factor = overlay_win.scale_factor().unwrap_or(1.0);
             let phys_w = (win_w as f64 * scale_factor).round() as u32;
             let phys_h = (win_h as f64 * scale_factor).round() as u32;
+            // Never reposition with Acrylic active — DWM paints the backdrop
+            // white until it recomposes (the ~1s white flash seen on open).
+            crate::vibrancy::clear_overlay(&overlay_win);
             let _ = overlay_win.set_size(tauri::Size::Physical(tauri::PhysicalSize {
                 width: phys_w,
                 height: phys_h,
@@ -90,6 +93,14 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
             let _ = overlay_win.unminimize();
             let show_res = overlay_win.show();
             let focus_res = overlay_win.set_focus();
+            // Restore the material now that the window is shown and
+            // stationary — applying Acrylic to a stationary window does not
+            // trigger the DWM white recomposition flash.
+            let dark = app_handle
+                .try_state::<crate::AppState>()
+                .map(|s| s.settings.get().theme != "light")
+                .unwrap_or(true);
+            crate::vibrancy::reapply_overlay(&overlay_win, dark);
             crate::paste::log_diag(&format!(
                 "[HOTKEY] overlay_win.show() -> {:?}, set_focus() -> {:?}",
                 show_res, focus_res

@@ -3998,6 +3998,10 @@ section:last-child {
   flex-direction: row;
   height: 100%;
   overflow: hidden;
+  /* SnippetsView renders as a SIBLING of .enlarged-main (it replaces the whole
+     clip browser), so without this it sits on raw vibrancy and reads lighter
+     than the sidebar/nav. Same surface as every other pane, in both themes. */
+  background: var(--surface);
 }
 
 .snippets-main {
@@ -4135,9 +4139,10 @@ section:last-child {
   width: 0;
   overflow: hidden;
   flex-shrink: 0;
-  /* Transparent on purpose: it sits inside .enlarged-main which already has
-     the --surface background. A second --surface here double-darkens the pane
-     the moment a snippet is selected. */
+  /* Transparent on purpose: it sits inside .snippets-view, which carries the
+     shared --surface background (same token as .enlarged-main for clips).
+     A second --surface here would double-darken the pane when a snippet's
+     detail opens. */
   background: transparent;
   border-left: 1px solid var(--line);
   transition: width 200ms var(--ease-out);

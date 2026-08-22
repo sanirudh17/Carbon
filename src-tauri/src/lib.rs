@@ -525,6 +525,10 @@ fn set_overlay_preview(
         use windows::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
         };
+        // Same white-flash rule as the hotkey path: no Acrylic while the
+        // window animates. Reapplied after the final frame settles.
+        crate::vibrancy::clear_overlay(&window);
+        let dark = state.settings.get().theme != "light";
         if let Ok(hwnd) = window.hwnd() {
             let h_raw: isize = hwnd.0 as isize;
             let (fx, fy, fw, fh) = if let (Ok(old_pos), Ok(old_size)) =
@@ -548,6 +552,7 @@ fn set_overlay_preview(
             let gen = ANIM_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let total_ms: u64 = 150;
             let steps: u32 = 9;
+            let anim_win = window.clone();
             std::thread::spawn(move || {
                 let h = HWND(h_raw as *mut _);
                 for i in 1..=steps {
@@ -582,12 +587,16 @@ fn set_overlay_preview(
                             SWP_NOACTIVATE | SWP_NOZORDER,
                         );
                     }
+                    // Window is stationary again — restore Acrylic/Mica.
+                    crate::vibrancy::reapply_overlay(&anim_win, dark);
                 }
             });
         }
     }
     #[cfg(not(windows))]
     {
+        crate::vibrancy::clear_overlay(&window);
+        let dark = state.settings.get().theme != "light";
         window
             .set_size(tauri::Size::Physical(tauri::PhysicalSize {
                 width: w_phys,
@@ -601,6 +610,7 @@ fn set_overlay_preview(
                 y: pos_y,
             }))
             .map_err(|e| e.to_string())?;
+        crate::vibrancy::reapply_overlay(&window, dark);
     }
     let _ = app_handle.emit("preview-toggled", enabled);
     Ok(())
