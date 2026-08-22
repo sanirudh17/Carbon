@@ -872,6 +872,9 @@ input, textarea, select, button {
   display: flex;
   flex-direction: column;
   contain: layout;
+  /* Same surface as sidebar & preview so the middle pane doesn't sit on raw
+     vibrancy — uniform in both light and dark themes. */
+  background: var(--surface);
 }
 
 .main-top {
