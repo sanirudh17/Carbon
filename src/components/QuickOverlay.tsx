@@ -876,6 +876,8 @@ export const QuickOverlay: React.FC = () => {
         pendingHideRef.current.cancel();
         pendingHideRef.current = null;
       }
+      overlayPhaseRef.current = 'showing';
+      invoke('overlay_phase_ack', { phase: 'showing' }).catch(() => {});
       executeWindowShow('overlay', () => {
         overlayPhaseRef.current = 'shown';
       });
@@ -943,9 +945,15 @@ export const QuickOverlay: React.FC = () => {
       window.addEventListener('focus', onWindowFocus);
     }
 
-    const unlistenPreviewToggle = safeListen<boolean>('preview-toggled', (e) => {
-      setPreviewOpen(e.payload);
-    });
+    // Present-ack from Rust (set_overlay_preview settles + presents, then
+    // emits). Completes the snap onto real pixels; stale gens ignored.
+    const unlistenPreviewToggle = safeListen<{ enabled: boolean; gen: number }>(
+      'preview-toggled',
+      (e) => {
+        setPreviewOpen(e.payload.enabled);
+        previewLayoutRef.current?.notifySnapPresented(e.payload.gen);
+      }
+    );
 
     const unlistenQueue = safeListen('paste-queue-updated', () => {
       fetchQueue();

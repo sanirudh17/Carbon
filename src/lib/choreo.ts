@@ -168,13 +168,18 @@ export function executeWindowShow(
       if (windowLoaded && isPainted && framesSinceShow >= 2) {
         assertLayoutRoot();
 
-        // Release native DWM cloak gate first
+        // Snap unhidden with NO transition while still cloaked (invisible),
+        // BEFORE asking Rust to uncloak: the first composited frame is final
+        // content, and no fade ever plays over bare acrylic (open flash).
+        html.classList.add('no-anim');
+        html.classList.remove('wm-hiding', 'wm-hidden');
+        void html.offsetWidth;
+        html.classList.remove('no-anim');
+
+        // Release native DWM cloak gate (forced present lands first, Rust-side)
         const paintedCmd = windowName === 'overlay' ? 'overlay_painted' : 'enlarged_painted';
         invoke(paintedCmd).catch(() => {});
         invoke('choreo_notify_painted', { windowLabel: windowName }).catch(() => {});
-
-        // Lift .wm-hidden
-        html.classList.remove('wm-hiding', 'wm-hidden');
 
         if (windowName === 'overlay') {
           invoke('overlay_phase_ack', { phase: 'shown' }).catch(() => {});
@@ -216,10 +221,9 @@ export function executeWindowHide(
     invoke('overlay_phase_ack', { phase: 'hiding' }).catch(() => {});
   }
 
-  html.classList.add('wm-hiding', 'wm-hidden');
-
   let cancelled = false;
   let finished = false;
+  let timer: number | null = null;
 
   const finish = () => {
     if (cancelled || finished) return;
@@ -235,17 +239,30 @@ export function executeWindowHide(
     if (onFinished) onFinished();
   };
 
-  const timer = window.setTimeout(finish, 90);
-
-  return {
-    cancel: () => {
-      if (cancelled || finished) return;
-      cancelled = true;
-      finished = true;
-      window.clearTimeout(timer);
-      html.classList.remove('wm-hiding');
-    },
+  const cancel = () => {
+    if (cancelled || finished) return;
+    cancelled = true;
+    finished = true;
+    if (timer !== null) window.clearTimeout(timer);
+    html.classList.remove('wm-hiding');
   };
+
+  // Cloak FIRST (overlay): the 90ms fade then plays invisibly behind the
+  // cloak instead of exposing the bare acrylic slab (close flash). The fade
+  // timing and cancel semantics below are unchanged, so re-show races behave
+  // exactly as before. NOTE: cancel during fade leaves the window cloaked;
+  // the re-show path re-runs the paint gate, whose painted ack uncloaks.
+  const cloak =
+    windowName === 'overlay'
+      ? invoke('cloak_overlay').catch(() => {})
+      : Promise.resolve();
+  cloak.finally(() => {
+    if (cancelled) return;
+    html.classList.add('wm-hiding', 'wm-hidden');
+    timer = window.setTimeout(finish, 90);
+  });
+
+  return { cancel };
 }
 
 // ── Invariants I2, I5, I7 & F2.2: Preview Layout Sizing ──
@@ -255,6 +272,8 @@ export type PreviewPhase = 'idle' | 'out' | 'snap' | 'in';
 export interface LayoutTransitionController {
   toggle: (targetExpanded: boolean) => void;
   finalize: (targetState?: boolean) => void;
+  /** Completes the snap when the native present-ack arrives (gen-guarded). */
+  notifySnapPresented: (gen: number) => void;
 }
 
 /**
@@ -262,8 +281,11 @@ export interface LayoutTransitionController {
  * Enforces:
  *   I2: setSize called ONLY while content layer opacity == 0, SYNCHRONOUS in same task.
  *   I5: Cold gate applied ONLY on first-ever expand; collapse is NEVER gated.
- *   I7: 250ms watchdog force-finalizes with canary alert if stuck.
- *   F2.2: Collapse: content-out (60ms) -> SYNCHRONOUS setSize(compact) -> two rAF -> content-in (100ms).
+ *   I7: 400ms watchdog force-finalizes with canary alert if the ack is lost.
+ *   F2.2: Collapse: content-out (60ms) -> SYNCHRONOUS setSize(compact) ->
+ *     native present-ack -> content-in (100ms). The veil NEVER lifts on a
+ *     fixed frame count; it lifts only when Rust confirms the resized raster
+ *     actually presented (gen-guarded against Tab-spam reordering).
  */
 export function createPreviewLayoutController(options: {
   previewPaneRef: React.RefObject<HTMLDivElement | null>;
@@ -279,6 +301,9 @@ export function createPreviewLayoutController(options: {
   let watchdogId: number | null = null;
   let sampleRafId: number | null = null;
   let lastSentSize: boolean | null = null;
+  // Monotonic snap id: ack-driven reveal honors only the latest snap, so a
+  // stale present-ack from Tab spam can never unveil an obsolete transition.
+  let snapGen = 0;
 
   const startLayoutRootSampling = () => {
     if (sampleRafId) cancelAnimationFrame(sampleRafId);
@@ -293,9 +318,11 @@ export function createPreviewLayoutController(options: {
     sampleRafId = requestAnimationFrame(sample);
   };
 
-  // Dedicated central setSize call: ONLY called within choreo.ts
-  const setWindowPreviewSize = (expanded: boolean) => {
-    if (lastSentSize === expanded) return;
+  // Dedicated central setSize call: ONLY called within choreo.ts.
+  // Returns true when a native resize was actually requested (an ack will
+  // follow); false when deduped (pixels unchanged, reveal immediately).
+  const setWindowPreviewSize = (expanded: boolean, gen: number): boolean => {
+    if (lastSentSize === expanded) return false;
     lastSentSize = expanded;
 
     // Verify Invariant I2: content layer opacity must be 0
@@ -315,11 +342,20 @@ export function createPreviewLayoutController(options: {
       }
     }
 
-    // Call Rust native resize via choreo shim
-    invoke('set_overlay_preview', { enabled: expanded }).catch(console.error);
+    // Call Rust native resize via choreo shim. Rust settles, presents, then
+    // emits the preview-toggled ack carrying our gen. If the invoke itself
+    // fails, drop the dedup mark so the next toggle retries natively.
+    invoke('set_overlay_preview', { enabled: expanded, gen }).catch((err) => {
+      console.error(err);
+      lastSentSize = null;
+    });
+    return true;
   };
 
   const finalize = (targetState?: boolean) => {
+    // Invalidate any in-flight snap ack: a stale present-ack arriving after
+    // this settle must not unveil anything (phase check below also guards).
+    snapGen += 1;
     if (timerId) {
       window.clearTimeout(timerId);
       timerId = null;
@@ -348,9 +384,9 @@ export function createPreviewLayoutController(options: {
     options.targetPreviewOpenRef.current = resolvedTarget;
     options.setPreviewOpen(resolvedTarget);
     if (resolvedTarget) {
-      setWindowPreviewSize(true);
+      setWindowPreviewSize(true, snapGen);
     } else {
-      setWindowPreviewSize(false);
+      setWindowPreviewSize(false, snapGen);
     }
 
     options.previewPhaseRef.current = 'idle';
@@ -382,16 +418,21 @@ export function createPreviewLayoutController(options: {
     // F2.3: layout-root count === 1 sampled every rAF during Tab toggles
     startLayoutRootSampling();
 
-    // Invariant I7: 250ms Watchdog timer
+    // Invariant I7: 400ms Watchdog timer (ack-loss fallback only — the veil
+    // normally lifts on the native present-ack, not on this timer).
     if (watchdogId) window.clearTimeout(watchdogId);
     watchdogId = window.setTimeout(() => {
-      reportViolation('I7', 'Preview transition watchdog triggered (>250ms)');
+      reportViolation('I7', 'Preview transition watchdog triggered (>400ms, ack lost?)');
       finalize(next);
-    }, 250);
+    }, 400);
 
-    const html = document.documentElement;
+    // This snap's generation: only its own present-ack may unveil it.
+    const snapId = ++snapGen;
 
-    // F2 Protocol: content-out (60ms, opacity 0) -> SYNCHRONOUS setSize in same task -> two rAF -> content-in (100ms, translateX settle)
+    // F2 Protocol: content-out (60ms, opacity 0) -> SYNCHRONOUS setSize in
+    // same task -> native present-ack -> content-in (100ms, translateX
+    // settle). The veil NEVER lifts on a fixed frame count; it lifts only
+    // when Rust confirms the resized raster actually presented.
     const prev = options.previewPhaseRef.current;
     options.previewPhaseRef.current = 'out';
     options.setPreviewPhase('out');
@@ -406,11 +447,7 @@ export function createPreviewLayoutController(options: {
       options.previewPaneRef.current?.classList.add('snap-veil');
       options.previewOpenRef.current = next;
       options.setPreviewOpen(next);
-      if (next) {
-        setWindowPreviewSize(true);
-      } else {
-        setWindowPreviewSize(false);
-      }
+      const sent = setWindowPreviewSize(next, snapId);
 
       options.previewPhaseRef.current = 'snap';
       options.setPreviewPhase('snap');
@@ -418,47 +455,67 @@ export function createPreviewLayoutController(options: {
         options.recordTransition('out', 'snap', next ? 'expand-snap' : 'collapse-snap');
       }
 
-      // Step 3: Two rAFs
-      let snapTicks = 0;
-      const waitSnapTicks = () => {
-        rafId = requestAnimationFrame(() => {
-          snapTicks += 1;
-          if (snapTicks < 2) {
-            waitSnapTicks();
-            return;
-          }
-
-          // Invariant I5: Cold gate applies ONLY to first-ever expand
-          const isColdExpand = next && html.getAttribute('data-painted-expanded') !== '1';
-          if (isColdExpand) {
-            html.setAttribute('data-painted-expanded', '1');
-          }
-
-          // Lift veil and preview-out
-          options.previewPaneRef.current?.classList.remove('snap-veil', 'preview-out');
-
-          // Step 4: Content-in (100ms, translateX settle)
-          options.previewPhaseRef.current = 'in';
-          options.setPreviewPhase('in');
-          if (options.recordTransition) {
-            options.recordTransition('snap', 'in', next ? 'expand-in' : 'collapse-in');
-          }
-
-          timerId = window.setTimeout(() => {
-            options.previewPhaseRef.current = 'idle';
-            options.setPreviewPhase('idle');
-            if (watchdogId) {
-              window.clearTimeout(watchdogId);
-              watchdogId = null;
-            }
-            timerId = null;
-            assertLayoutRoot();
-          }, 100);
-        });
-      };
-      waitSnapTicks();
+      // Step 3: reveal on the native present-ack (notifySnapPresented). No
+      // fixed rAF wait: resizes repaint asynchronously, and 2 rAFs routinely
+      // beat the new raster (the black Tab flash). If the resize was deduped
+      // (pixels unchanged), reveal immediately — no ack will come.
+      if (!sent) {
+        beginContentIn(next, snapId);
+      }
+      // Otherwise the 400ms watchdog finalizes if the ack is ever lost.
     }, 60);
   };
 
-  return { toggle, finalize };
+  // Step 4: Content-in (100ms, translateX settle). Idempotent: only the
+  // current snap, while still awaiting its present, may begin it.
+  const beginContentIn = (next: boolean, snapId: number) => {
+    if (options.previewPhaseRef.current !== 'snap') return;
+    if (snapId !== snapGen) return;
+    const html = document.documentElement;
+
+    // Invariant I5: Cold gate applies ONLY to first-ever expand
+    const isColdExpand = next && html.getAttribute('data-painted-expanded') !== '1';
+    if (isColdExpand) {
+      html.setAttribute('data-painted-expanded', '1');
+    }
+
+    // Lift veil and preview-out — onto presented pixels (ack) or unchanged
+    // pixels (deduped resize), never onto an unpainted surface.
+    options.previewPaneRef.current?.classList.remove('snap-veil', 'preview-out');
+
+    options.previewPhaseRef.current = 'in';
+    options.setPreviewPhase('in');
+    if (options.recordTransition) {
+      options.recordTransition('snap', 'in', next ? 'expand-in' : 'collapse-in');
+    }
+
+    timerId = window.setTimeout(() => {
+      options.previewPhaseRef.current = 'idle';
+      options.setPreviewPhase('idle');
+      if (watchdogId) {
+        window.clearTimeout(watchdogId);
+        watchdogId = null;
+      }
+      timerId = null;
+      assertLayoutRoot();
+    }, 100);
+  };
+
+  // Called by the preview-toggled ack listener when Rust confirms the resized
+  // raster presented. Stale acks (superseded snaps) are ignored.
+  const notifySnapPresented = (gen: number) => {
+    if (options.previewPhaseRef.current !== 'snap') return;
+    if (gen !== snapGen) return;
+    if (timerId) {
+      window.clearTimeout(timerId);
+      timerId = null;
+    }
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    beginContentIn(options.targetPreviewOpenRef.current, gen);
+  };
+
+  return { toggle, finalize, notifySnapPresented };
 }

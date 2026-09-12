@@ -621,8 +621,16 @@ fn set_overlay_preview(
     app_handle: AppHandle,
     window: WebviewWindow,
     enabled: bool,
+    r#gen: u64,
 ) -> Result<(), String> {
-    choreo::set_overlay_preview(&state, &app_handle, &window, enabled)
+    choreo::set_overlay_preview(&state, &app_handle, &window, enabled, r#gen)
+}
+
+/// Cloaks the overlay immediately without hiding it, so the hide fade plays
+/// invisibly instead of exposing the bare acrylic slab (close flash).
+#[tauri::command]
+fn cloak_overlay(app_handle: AppHandle) -> Result<(), String> {
+    choreo::cloak_overlay(&app_handle)
 }
 
 #[tauri::command]
@@ -1323,6 +1331,7 @@ pub fn run() {
             stop_recording_hotkey,
             get_target_app_name,
             set_overlay_preview,
+            cloak_overlay,
             set_overlay_default_tab,
             get_stats,
             hide_overlay,

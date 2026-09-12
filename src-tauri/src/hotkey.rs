@@ -84,6 +84,32 @@ pub fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
 static OVERLAY_SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 static ENLARGED_SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 
+/// Forces a synchronous present of the window's current raster while it is
+/// still cloaked, so the first uncloaked frame DWM composites is freshly
+/// painted — never a stale or unpainted (white/black) surface. Runs on the
+/// Tauri IPC thread (painted-ack path), never the hotkey thread, so rapid
+/// taps can't queue behind it.
+#[cfg(target_os = "windows")]
+fn present_window_now(win: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+    };
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            let _ = RedrawWindow(
+                HWND(hwnd.0 as *mut _),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn present_window_now(_win: &tauri::WebviewWindow) {}
+
 fn uncloak_overlay_if_current(app: &AppHandle, gen: u64) {
     if OVERLAY_SHOW_GEN.load(Ordering::SeqCst) != gen {
         return;
@@ -94,6 +120,8 @@ fn uncloak_overlay_if_current(app: &AppHandle, gen: u64) {
         return;
     }
     if let Some(win) = app.get_webview_window("overlay") {
+        // Present-while-cloaked: guarantee real pixels before DWM can show us.
+        present_window_now(&win);
         #[cfg(target_os = "windows")]
         unsafe {
             use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -112,6 +140,8 @@ fn uncloak_enlarged_if_current(app: &AppHandle, gen: u64) {
         if !win.is_visible().unwrap_or(false) {
             return;
         }
+        // Present-while-cloaked: guarantee real pixels before DWM can show us.
+        present_window_now(&win);
         #[cfg(target_os = "windows")]
         unsafe {
             use windows::Win32::Graphics::Dwm::DwmFlush;

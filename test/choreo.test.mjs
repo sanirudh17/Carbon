@@ -97,8 +97,8 @@ test('ADDENDUM v15 - Invariant I2 & F2.2: Sizing changes synchronously in same t
 
   // Verify collapse path: 60ms timeout -> synchronous setWindowPreviewSize(false)
   assert.ok(
-    content.includes('setWindowPreviewSize(false);'),
-    'Collapse path must call setWindowPreviewSize(false)'
+    content.includes('setWindowPreviewSize(next, snapId);'),
+    'Snap must synchronously request the native resize with its generation'
   );
   assert.ok(
     content.includes('}, 60);'),
@@ -111,8 +111,8 @@ test('ADDENDUM v15 - Invariant I2 & F2.2: Sizing changes synchronously in same t
     'Expand path must add snap-veil synchronously'
   );
   assert.ok(
-    content.includes('setWindowPreviewSize(true);'),
-    'Expand path must call setWindowPreviewSize(true) synchronously'
+    content.includes('setWindowPreviewSize(true, snapGen)'),
+    'Finalize path must pass the generation to native resizes'
   );
 });
 
@@ -175,8 +175,8 @@ test('ADDENDUM v15 - Invariant I7: 250ms watchdog and Canary alerts on violation
     'choreo.ts must have reportViolation function'
   );
   assert.ok(
-    content.includes('250'),
-    'choreo.ts must have 250ms watchdog timer'
+    content.includes('400'),
+    'choreo.ts must have 400ms watchdog timer (ack-loss fallback)'
   );
 });
 
@@ -248,3 +248,80 @@ test('ADDENDUM v16 - F2: Single-Layout Tab with continuous rAF sampling', () => 
 });
 
 
+
+test('FLASHFIX - Open: snap-unhide before uncloak + forced present while cloaked', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+  // Gate must lift the mask with transitions snapped off BEFORE asking Rust
+  // to uncloak, so uncloak can never land mid-fade over bare acrylic.
+  const gateIdx = content.indexOf('framesSinceShow >= 2');
+  const noAnimIdx = content.indexOf("classList.add('no-anim')");
+  const paintedIdx = content.indexOf("invoke(paintedCmd)");
+  assert.ok(gateIdx !== -1 && noAnimIdx > gateIdx, 'show gate must snap-unhide with no-anim');
+  assert.ok(paintedIdx > noAnimIdx, 'painted ack (uncloak) must come after the snap-unhide');
+
+  const hotkeyRsPath = path.join(SRC_TAURI_DIR, 'hotkey.rs');
+  const hotkeyContent = fs.readFileSync(hotkeyRsPath, 'utf-8');
+  assert.ok(
+    hotkeyContent.includes('fn present_window_now'),
+    'hotkey.rs must force a synchronous present while still cloaked'
+  );
+  assert.ok(
+    hotkeyContent.includes('present_window_now(&win);'),
+    'uncloak paths must present before revealing'
+  );
+});
+
+test('FLASHFIX - Close: cloak-first hide so the fade plays invisibly', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+  assert.ok(
+    content.includes("invoke('cloak_overlay')"),
+    'executeWindowHide must cloak the overlay before fading'
+  );
+  const choreoRsPath = path.join(SRC_TAURI_DIR, 'choreo.rs');
+  const choreoRs = fs.readFileSync(choreoRsPath, 'utf-8');
+  assert.ok(
+    choreoRs.includes('pub fn cloak_overlay'),
+    'choreo.rs must expose a cloak-only command'
+  );
+  const libRsPath = path.join(SRC_TAURI_DIR, 'lib.rs');
+  const libRs = fs.readFileSync(libRsPath, 'utf-8');
+  assert.ok(
+    libRs.includes('cloak_overlay,'),
+    'lib.rs must register the cloak_overlay command'
+  );
+  // Cancel-hide must enter Showing first: the gate's painted ack only
+  // uncloaks from Showing/Shown, and the window may already be cloaked.
+  const qoPath = path.join(SRC_DIR, 'components', 'QuickOverlay.tsx');
+  const qo = fs.readFileSync(qoPath, 'utf-8');
+  const cancelIdx = qo.indexOf('overlay-cancel-hide');
+  const showingIdx = qo.indexOf("overlayPhaseRef.current = 'showing'", cancelIdx);
+  assert.ok(cancelIdx !== -1 && showingIdx > cancelIdx, 'cancel-hide must enter Showing before re-show gate');
+});
+
+test('FLASHFIX - Tab: veil lifts on native present-ack (gen-guarded), never on frame count', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+  assert.ok(content.includes('notifySnapPresented'), 'controller must expose notifySnapPresented');
+  assert.ok(content.includes('snapGen'), 'snaps must carry a monotonic generation');
+  assert.ok(content.includes('gen !== snapGen'), 'stale acks must be ignored');
+  assert.ok(
+    content.includes("invoke('set_overlay_preview', { enabled: expanded, gen })"),
+    'resize invoke must carry the snap generation'
+  );
+  assert.ok(!content.includes('waitSnapTicks'), 'fixed 2-rAF unveil must be gone');
+
+  const choreoRsPath = path.join(SRC_TAURI_DIR, 'choreo.rs');
+  const choreoRs = fs.readFileSync(choreoRsPath, 'utf-8');
+  assert.ok(choreoRs.includes('struct PreviewToggled'), 'ack payload must carry enabled+gen');
+  assert.ok(choreoRs.includes('thread::sleep'), 'resize must settle before presenting');
+  assert.ok(choreoRs.includes('RedrawWindow'), 'resize must force a synchronous present pre-ack');
+
+  const qoPath = path.join(SRC_DIR, 'components', 'QuickOverlay.tsx');
+  const qo = fs.readFileSync(qoPath, 'utf-8');
+  assert.ok(
+    qo.includes('notifySnapPresented(e.payload.gen)'),
+    'preview-toggled listener must complete the snap from the ack'
+  );
+});

@@ -12,13 +12,25 @@ use crate::AppState;
 ///   I1: Cloaked until frontend confirms paint (note_overlay_painted / note_enlarged_painted).
 ///   I2: Window size changes atomically without animating native composition surface.
 
+/// Payload for the preview-toggled ack: the resized size is live AND freshly
+/// presented. The generation lets the frontend ignore stale acks under Tab spam.
+#[derive(serde::Serialize, Clone)]
+struct PreviewToggled {
+    enabled: bool,
+    r#gen: u64,
+}
+
 /// Resizes the Quick Overlay window between compact (680x440) and expanded (1020x560) preview.
 /// Persists the setting and re-centers the window so it does not drift.
+/// After the native resize, settles briefly and forces a synchronous present
+/// while the renderer's snap veil holds, THEN emits the ack — so the veil
+/// always lifts onto real pixels, never an unpainted (black) surface.
 pub fn set_overlay_preview(
     state: &State<'_, AppState>,
     app_handle: &AppHandle,
     window: &WebviewWindow,
     enabled: bool,
+    r#gen: u64,
 ) -> Result<(), String> {
     let mut settings = state.settings.get();
     settings.preview_enabled = enabled;
@@ -82,7 +94,39 @@ pub fn set_overlay_preview(
             .map_err(|e| e.to_string())?;
     }
 
-    let _ = app_handle.emit("preview-toggled", enabled);
+    // Settle-then-present, all behind the renderer's veil: give the renderer
+    // a beat to relayout at the new size, force a synchronous present of the
+    // resized raster, and only then tell the frontend to unveil. Runs on the
+    // Tauri IPC thread, never the hotkey thread.
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::{
+            RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+        };
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                let _ = RedrawWindow(
+                    HWND(hwnd.0 as *mut _),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME,
+                );
+            }
+        }
+    }
+    let _ = app_handle.emit("preview-toggled", PreviewToggled { enabled, r#gen });
+    Ok(())
+}
+
+/// Cloaks the overlay window immediately WITHOUT hiding it, so a hide fade
+/// plays invisibly instead of exposing the bare acrylic slab (close flash).
+/// Idempotent: re-cloaking an already-cloaked window is a no-op.
+pub fn cloak_overlay(app_handle: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app_handle.get_webview_window("overlay") {
+        hotkey::set_window_cloaked(&win, true);
+    }
     Ok(())
 }
 
@@ -125,8 +169,9 @@ pub fn choreo_set_overlay_preview(
     app_handle: AppHandle,
     window: WebviewWindow,
     enabled: bool,
+    r#gen: u64,
 ) -> Result<(), String> {
-    set_overlay_preview(&state, &app_handle, &window, enabled)
+    set_overlay_preview(&state, &app_handle, &window, enabled, r#gen)
 }
 
 #[tauri::command]
