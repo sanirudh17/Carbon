@@ -1,4 +1,5 @@
 mod clipboard_watcher;
+pub mod choreo;
 mod db;
 mod expansion;
 mod history;
@@ -26,11 +27,11 @@ use tauri::{
     AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent,
 };
 
-struct AppState {
-    db: Arc<DbState>,
-    settings: Arc<SettingsState>,
-    watcher: Arc<ClipboardWatcher>,
-    paste_queue: Arc<Mutex<VecDeque<String>>>,
+pub struct AppState {
+    pub db: Arc<DbState>,
+    pub settings: Arc<SettingsState>,
+    pub watcher: Arc<ClipboardWatcher>,
+    pub paste_queue: Arc<Mutex<VecDeque<String>>>,
 }
 
 #[tauri::command]
@@ -621,69 +622,7 @@ fn set_overlay_preview(
     window: WebviewWindow,
     enabled: bool,
 ) -> Result<(), String> {
-    let mut settings = state.settings.get();
-    settings.preview_enabled = enabled;
-    state.settings.update(settings.clone())?;
-
-    // Content is already faded by QuickOverlay before this command runs. One
-    // centered snap restores the compact 680x440 overlay without animating the
-    // native surface or exposing its repaint frame.
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let (w_log, h_log) = if enabled { (1020, 560) } else { (680, 440) };
-    let (w_phys, h_phys) = (
-        (w_log as f64 * scale).round() as u32,
-        (h_log as f64 * scale).round() as u32,
-    );
-    let pos_x: i32;
-    let pos_y: i32;
-    if let (Ok(old_pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) {
-        pos_x = old_pos.x + old_size.width as i32 / 2 - w_phys as i32 / 2;
-        pos_y = old_pos.y + old_size.height as i32 / 2 - h_phys as i32 / 2;
-    } else {
-        let (cx, cy) = paste::get_cursor_position();
-        let (pos_x_l, pos_y_l) = hotkey::calculate_overlay_position(cx, cy, w_log, h_log, scale);
-        pos_x = pos_x_l;
-        pos_y = pos_y_l;
-    }
-
-    // Instant centered snap behind the renderer's fade mask (glass behavior):
-    // animating the native surface reallocates the composition surface every
-    // frame and reads as slow, swimmy Tab switching.
-    let mat = vibrancy::WindowMaterial::from_str(&settings.window_material);
-    vibrancy::set_window_default_background(&window, mat, &settings.theme);
-    crate::webview_bg::set_webview_transparent_background(window.as_ref());
-
-    #[cfg(windows)]
-    {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
-        if let Ok(hwnd) = window.hwnd() {
-            unsafe {
-                let _ = SetWindowPos(
-                    HWND(hwnd.0 as *mut _), None, pos_x, pos_y,
-                    w_phys as i32, h_phys as i32, SWP_NOACTIVATE | SWP_NOZORDER,
-                );
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        window
-            .set_size(tauri::Size::Physical(tauri::PhysicalSize {
-                width: w_phys,
-                height: h_phys,
-            }))
-            .map_err(|e| e.to_string())?;
-
-        window
-            .set_position(tauri::Position::Physical(tauri::PhysicalPosition {
-                x: pos_x,
-                y: pos_y,
-            }))
-            .map_err(|e| e.to_string())?;
-    }
-    let _ = app_handle.emit("preview-toggled", enabled);
-    Ok(())
+    choreo::set_overlay_preview(&state, &app_handle, &window, enabled)
 }
 
 #[tauri::command]
@@ -712,11 +651,7 @@ fn overlay_phase_ack(phase: String) {
 
 #[tauri::command]
 fn hide_overlay(app_handle: AppHandle) -> Result<(), String> {
-    // The renderer may have already acknowledged its fade/atomic Glass hide
-    // before this command arrives. Native hide is the terminal authority and
-    // must never be rejected based on a stale phase snapshot.
-    hotkey::hide_overlay_window(&app_handle);
-    Ok(())
+    choreo::hide_overlay(&app_handle)
 }
 
 /// Renderer confirms the overlay presented its first painted frame after
@@ -724,14 +659,14 @@ fn hide_overlay(app_handle: AppHandle) -> Result<(), String> {
 /// already hidden/uncloaked: the generation check makes it a no-op.
 #[tauri::command]
 fn overlay_painted(app_handle: AppHandle) {
-    hotkey::note_overlay_painted(&app_handle);
+    choreo::note_window_painted(&app_handle, "overlay");
 }
 
 /// Renderer confirms the main window presented its first painted frame
 /// after show → lift the DWM cloak gate (white-flash fix).
 #[tauri::command]
 fn enlarged_painted(app_handle: AppHandle) {
-    hotkey::note_enlarged_painted(&app_handle);
+    choreo::note_window_painted(&app_handle, "main");
 }
 
 #[tauri::command]
@@ -1404,7 +1339,11 @@ pub fn run() {
             paste_snippet_text,
             set_window_material,
             clear_window_material,
-            log_client_event
+            log_client_event,
+            choreo::choreo_set_overlay_preview,
+            choreo::choreo_hide_overlay,
+            choreo::choreo_hide_enlarged,
+            choreo::choreo_notify_painted
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -41,6 +41,7 @@ import {
   getTypeColor,
   ClipTileIcon,
 } from './Icons';
+import { executeWindowHide } from '../lib/choreo';
 
 declare global {
   interface Window {
@@ -1230,7 +1231,7 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
       if (window.__carbonRequestEnlargedHide) {
         window.__carbonRequestEnlargedHide();
       } else {
-        invoke('hide_enlarged').catch(console.error);
+        executeWindowHide('main');
       }
       return;
     }
@@ -1464,7 +1465,7 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
       if (window.__carbonRequestEnlargedHide) {
         window.__carbonRequestEnlargedHide();
       } else {
-        invoke('hide_enlarged').catch(console.error);
+        executeWindowHide('main');
       }
       return;
     }

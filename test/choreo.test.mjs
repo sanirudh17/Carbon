@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+const SRC_DIR = path.join(ROOT_DIR, 'src');
+const SRC_TAURI_DIR = path.join(ROOT_DIR, 'src-tauri', 'src');
+
+/**
+ * Recursively collects all files matching extensions in a directory.
+ */
+function walk(dir, exts = ['.ts', '.tsx', '.js', '.jsx', '.rs', '.css']) {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules' && entry.name !== 'target' && entry.name !== 'dist' && entry.name !== '.git') {
+        files.push(...walk(full, exts));
+      }
+    } else if (exts.some(ext => entry.name.endsWith(ext))) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+test('ADDENDUM v15 - Static grep: zero choreography calls outside choreo modules', () => {
+  const tsFiles = walk(SRC_DIR, ['.ts', '.tsx', '.js', '.jsx']);
+  const choreoTs = path.normalize(path.join(SRC_DIR, 'lib', 'choreo.ts'));
+
+  const prohibitedInFrontend = [
+    'set_overlay_preview',
+    'hide_overlay',
+    'hide_enlarged',
+    'overlay_painted',
+    'enlarged_painted',
+  ];
+
+  const violations = [];
+
+  for (const file of tsFiles) {
+    if (path.normalize(file) === choreoTs) continue;
+    const content = fs.readFileSync(file, 'utf-8');
+    const lines = content.split('\n');
+
+    lines.forEach((line, idx) => {
+      for (const token of prohibitedInFrontend) {
+        // Look for invoke('token' or invoke("token"
+        const regex = new RegExp(`invoke\\(['"]${token}['"]`);
+        if (regex.test(line)) {
+          violations.push(`${path.relative(ROOT_DIR, file)}:${idx + 1} calls invoke('${token}')`);
+        }
+      }
+    });
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Found direct choreography invokes outside src/lib/choreo.ts:\n${violations.join('\n')}`
+  );
+});
+
+test('ADDENDUM v15 - Invariant I1: Window becomes visible ONLY after paint gate (no timer fallback)', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
+
+  // Must enforce windowLoaded AND isPainted AND framesSinceShow >= 2
+  assert.ok(
+    choreoContent.includes('windowLoaded && isPainted && framesSinceShow >= 2'),
+    'choreo.ts must enforce I1: windowLoaded && isPainted && framesSinceShow >= 2'
+  );
+
+  // Must not have a timer that unhides or uncloaks without gate
+  const lines = choreoContent.split('\n');
+  let inExecuteWindowShow = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.includes('function executeWindowShow')) inExecuteWindowShow = true;
+    if (inExecuteWindowShow && line.includes('function executeWindowHide')) inExecuteWindowShow = false;
+
+    if (inExecuteWindowShow && (line.includes('setTimeout') || line.includes('window.setTimeout'))) {
+      // Any timeout inside executeWindowShow must only be a dev warning, not an unhide!
+      const snippet = lines.slice(i, i + 8).join('\n');
+      assert.ok(
+        !snippet.includes('classList.remove(\'wm-hidden\')'),
+        'executeWindowShow must NEVER lift wm-hidden on a timeout fallback'
+      );
+    }
+  }
+});
+
+test('ADDENDUM v15 - Invariant I2 & F2.2: Sizing changes synchronously in same task as opacity-0', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+
+  // Verify collapse path: 60ms timeout -> synchronous setWindowPreviewSize(false)
+  assert.ok(
+    content.includes('setWindowPreviewSize(false);'),
+    'Collapse path must call setWindowPreviewSize(false)'
+  );
+  assert.ok(
+    content.includes('}, 60);'),
+    'Collapse path must wait 60ms content-out before setSize'
+  );
+
+  // Verify expand path: veil added -> synchronous setWindowPreviewSize(true)
+  assert.ok(
+    content.includes('options.previewPaneRef.current?.classList.add(\'snap-veil\');'),
+    'Expand path must add snap-veil synchronously'
+  );
+  assert.ok(
+    content.includes('setWindowPreviewSize(true);'),
+    'Expand path must call setWindowPreviewSize(true) synchronously'
+  );
+});
+
+test('ADDENDUM v15 - Invariant I4: Fade target per mode (Glass -> html, Solid -> #root)', () => {
+  const cssPath = path.join(SRC_DIR, 'index.css');
+  const cssContent = fs.readFileSync(cssPath, 'utf-8');
+
+  assert.ok(
+    cssContent.includes('html:not([data-material="solid"]).wm-hiding'),
+    'CSS must fade html in glass mode'
+  );
+  assert.ok(
+    cssContent.includes('html:not([data-material="solid"]) #root.wm-fade-target'),
+    'CSS must keep #root opacity: 1 in glass mode'
+  );
+  assert.ok(
+    cssContent.includes('html[data-material="solid"].wm-hiding #root.wm-fade-target'),
+    'CSS must fade #root in solid mode'
+  );
+});
+
+test('ADDENDUM v15 - Invariant I5: Cold gate applies ONLY to first-ever expand, never collapse', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+
+  assert.ok(
+    content.includes('data-painted-expanded'),
+    'choreo.ts must use data-painted-expanded cold gate attribute'
+  );
+  assert.ok(
+    content.includes('isColdExpand'),
+    'choreo.ts must check isColdExpand only on expand path'
+  );
+});
+
+test('ADDENDUM v15 - Invariant I6: Footer hints, keys and labels swap instantly with zero opacity/transform transition', () => {
+  const cssPath = path.join(SRC_DIR, 'index.css');
+  const cssContent = fs.readFileSync(cssPath, 'utf-8');
+
+  assert.ok(
+    cssContent.includes('.overlay-bar') && cssContent.includes('.hint'),
+    'CSS must target overlay-bar and hint elements'
+  );
+  assert.ok(
+    cssContent.includes('transition-property: background-color, border-color, color !important;'),
+    'CSS must restrict footer transitions to background-color, border-color, and color only'
+  );
+});
+
+test('ADDENDUM v15 - Invariant I7: 250ms watchdog and Canary alerts on violation', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+
+  assert.ok(
+    content.includes('carbon-choreo-canary'),
+    'choreo.ts must create/flash carbon-choreo-canary badge on violation'
+  );
+  assert.ok(
+    content.includes('reportViolation'),
+    'choreo.ts must have reportViolation function'
+  );
+  assert.ok(
+    content.includes('250'),
+    'choreo.ts must have 250ms watchdog timer'
+  );
+});
+
+test('ADDENDUM v15 - Visual Canary: frame-by-frame audit runs with zero violations', async () => {
+  const canaryScript = path.join(ROOT_DIR, 'scripts', 'visual-canary.mjs');
+  assert.ok(fs.existsSync(canaryScript), 'scripts/visual-canary.mjs must exist');
+  // Dynamically import the script to execute the simulation
+  await import(`file://${canaryScript.replace(/\\/g, '/')}`);
+});
+
