@@ -737,6 +737,7 @@ export const QuickOverlay: React.FC = () => {
     if (pendingHideRef.current) return;
 
     overlayPhaseRef.current = 'hiding';
+    setTargetApp(null);
     pendingHideRef.current = executeWindowHide('overlay', () => {
       pendingHideRef.current = null;
       lastHideAtRef.current = performance.now();
@@ -835,17 +836,44 @@ export const QuickOverlay: React.FC = () => {
       window.addEventListener('load', () => { windowLoaded = true; }, { once: true });
     }
 
-    const unlistenOpened = safeListen('overlay-opened', () => {
+    const unlistenOpened = safeListen<{
+      token?: number;
+      preview_enabled?: boolean;
+      target_app?: string | null;
+      hide_gen?: number;
+    } | number>('overlay-opened', (e) => {
       logClient('Received overlay-opened event.');
+      const payload = e?.payload;
+      const token = typeof payload === 'object' && payload !== null && typeof payload.token === 'number'
+        ? payload.token
+        : (typeof payload === 'number' ? payload : undefined);
+      const previewEnabled = typeof payload === 'object' && payload !== null && typeof payload.preview_enabled === 'boolean'
+        ? payload.preview_enabled
+        : undefined;
+      const appName = typeof payload === 'object' && payload !== null && 'target_app' in payload
+        ? payload.target_app
+        : undefined;
+
       showEpochRef.current += 1;
       if (pendingHideRef.current) pendingHideRef.current.cancel();
       overlayPhaseRef.current = 'showing';
       invoke('overlay_phase_ack', { phase: 'showing' }).catch(() => {});
+
+      if (typeof previewEnabled === 'boolean') {
+        previewOpenRef.current = previewEnabled;
+        setPreviewOpen(previewEnabled);
+        if (previewEnabled) {
+          document.documentElement.setAttribute('data-painted-expanded', '1');
+        }
+      }
+      if (appName !== undefined) {
+        setTargetApp(appName);
+      }
       finalizeTransition(previewOpenRef.current);
 
       executeWindowShow('overlay', () => {
         overlayPhaseRef.current = 'shown';
-      });
+      }, 0, token);
 
       lastHideAtRef.current = performance.now();
 
@@ -855,7 +883,9 @@ export const QuickOverlay: React.FC = () => {
       setSnSearch('');
       setSnActionOpen(false);
       setSnActionIndex(0);
-      loadTargetApp();
+      if (appName === undefined) {
+        loadTargetApp();
+      }
       fetchItems();
       fetchSnippets();
       // Re-sync live settings (preview/snippets flags) without touching the

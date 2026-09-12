@@ -264,10 +264,13 @@ export function App() {
 
     // Show choreography: warm invocations uncloak immediately after the 2-rAF
     // paint gate (settleMs=0) to meet Invariant I6 (<=150ms) and eliminate S3 delays.
-    const unlistenOpened = listen('enlarged-opened', () => {
+    const unlistenOpened = listen<{ token?: number }>('enlarged-opened', (e) => {
       traceChoreo('main enlarged-opened received');
       if (hideHandle) hideHandle.cancel();
-      cancelShow = executeWindowShow('main', undefined, 0);
+      const token = typeof e.payload === 'object' && e.payload !== null && typeof e.payload.token === 'number'
+        ? e.payload.token
+        : undefined;
+      cancelShow = executeWindowShow('main', undefined, 0, token);
     });
 
     // Hide choreography: ack generation and execute choreo hide

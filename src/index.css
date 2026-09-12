@@ -411,7 +411,11 @@ html[data-material="solid"].wm-hiding #root.wm-fade-target {
 html[data-material="solid"].wm-hidden #root.wm-fade-target {
   opacity: 0 !important;
   pointer-events: none !important;
-  transition: opacity 90ms linear !important;
+  transition: none !important;
+}
+html[data-material="solid"]:not(.wm-hiding):not(.wm-hidden) #root.wm-fade-target {
+  opacity: 1 !important;
+  transition: none !important;
 }
 html[data-material="solid"].wm-hiding,
 html[data-material="solid"].wm-hidden {
@@ -537,8 +541,8 @@ input, textarea, select, button {
 }
 
 /* F5 Content Layer & Micro-Animations:
-   - overlay show: html opacity + #content scale(0.985)->1 (100ms)
-   - overlay hide: opacity only
+   - overlay show: instant unhide behind DWM cloak gate (zero scale animation)
+   - overlay hide: opacity and scale down on hiding
    - preview content-in: translateX(8px)->0 + opacity (100ms, 20ms delay) */
 #content,
 .overlay-content {
@@ -548,14 +552,12 @@ input, textarea, select, button {
   flex-direction: column;
   opacity: 1;
   transform: scale(1);
-  transition: opacity 100ms cubic-bezier(0.16, 1, 0.3, 1),
-              transform 100ms cubic-bezier(0.16, 1, 0.3, 1);
   will-change: opacity, transform;
 }
 
 html.wm-hidden #content,
 html.wm-hidden .overlay-content {
-  transform: scale(0.985);
+  opacity: 0;
 }
 
 html.wm-hiding #content,

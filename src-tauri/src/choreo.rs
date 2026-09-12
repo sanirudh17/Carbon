@@ -120,6 +120,7 @@ pub fn cloak_window(app_handle: &AppHandle, window_label: String) -> Result<(), 
 
 /// Natively hides the overlay window.
 pub fn hide_overlay(app_handle: &AppHandle) -> Result<(), String> {
+    hotkey::invalidate_overlay_show_gen();
     if hotkey::get_overlay_phase() == hotkey::OverlayPhase::Showing {
         crate::paste::log_diag("[HIDE_OVERLAY] Skipped stale hide: re-show already won the race.");
         return Ok(());
@@ -130,6 +131,7 @@ pub fn hide_overlay(app_handle: &AppHandle) -> Result<(), String> {
 
 /// Natively hides the enlarged (main) window.
 pub fn hide_enlarged(app_handle: &AppHandle) -> Result<(), String> {
+    hotkey::invalidate_enlarged_show_gen();
     if let Some(win) = app_handle.get_webview_window("main") {
         hotkey::set_window_cloaked(&win, true);
         paste::restore_target_window();
@@ -141,10 +143,10 @@ pub fn hide_enlarged(app_handle: &AppHandle) -> Result<(), String> {
 
 /// Confirms the frontend paint gate opened and rendered the first valid frame.
 /// Uncloaks the window in DWM.
-pub fn note_window_painted(app_handle: &AppHandle, window_label: &str) {
+pub fn note_window_painted(app_handle: &AppHandle, window_label: &str, token: Option<u64>) {
     match window_label {
-        "overlay" => hotkey::note_overlay_painted(app_handle),
-        "main" | "enlarged" => hotkey::note_enlarged_painted(app_handle),
+        "overlay" => hotkey::note_overlay_painted(app_handle, token),
+        "main" | "enlarged" => hotkey::note_enlarged_painted(app_handle, token),
         _ => {}
     }
 }
@@ -173,8 +175,8 @@ pub fn choreo_hide_enlarged(app_handle: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn choreo_notify_painted(app_handle: AppHandle, window_label: String) {
-    note_window_painted(&app_handle, &window_label);
+pub fn choreo_notify_painted(app_handle: AppHandle, window_label: String, token: Option<u64>) {
+    note_window_painted(&app_handle, &window_label, token);
 }
 
 #[cfg(test)]

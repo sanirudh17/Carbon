@@ -666,15 +666,15 @@ fn hide_overlay(app_handle: AppHandle) -> Result<(), String> {
 /// show → lift the DWM cloak gate (white-flash fix). Safe to call when
 /// already hidden/uncloaked: the generation check makes it a no-op.
 #[tauri::command]
-fn overlay_painted(app_handle: AppHandle) {
-    choreo::note_window_painted(&app_handle, "overlay");
+fn overlay_painted(app_handle: AppHandle, token: Option<u64>) {
+    choreo::note_window_painted(&app_handle, "overlay", token);
 }
 
 /// Renderer confirms the main window presented its first painted frame
 /// after show → lift the DWM cloak gate (white-flash fix).
 #[tauri::command]
-fn enlarged_painted(app_handle: AppHandle) {
-    choreo::note_window_painted(&app_handle, "main");
+fn enlarged_painted(app_handle: AppHandle, token: Option<u64>) {
+    choreo::note_window_painted(&app_handle, "main", token);
 }
 
 #[tauri::command]
@@ -685,6 +685,7 @@ fn enlarged_hide_ack(gen: u64) {
 #[tauri::command]
 fn hide_enlarged(window: WebviewWindow) -> Result<(), String> {
     crate::paste::log_diag("[HIDE_MAIN] hide_enlarged invoked (webview fade done)");
+    hotkey::invalidate_enlarged_show_gen();
     let _ = window.eval("document.documentElement.classList.add('wm-hidden')");
     paste::restore_target_window();
     // Windows stay warm: always hide, never close (instant next open).
@@ -1083,11 +1084,18 @@ pub fn run() {
                 // Route through the same reveal choreography as the hotkey
                 // path so the frontend lifts its wm-hidden mask (otherwise a
                 // second-launch focus leaves a stuck blank window).
-                let _ = app.emit("enlarged-opened", ());
+                let enlarged_gen = hotkey::next_enlarged_show_gen();
+                let _ = app.emit("enlarged-opened", hotkey::EnlargedOpenedPayload { token: enlarged_gen });
             } else if let Some(win) = app.get_webview_window("overlay") {
                 let _ = win.show();
                 let _ = win.set_focus();
-                let _ = app.emit("overlay-opened", ());
+                let overlay_gen = hotkey::next_overlay_show_gen();
+                let _ = app.emit("overlay-opened", hotkey::OverlayOpenedPayload {
+                    token: overlay_gen,
+                    preview_enabled: true,
+                    target_app: None,
+                    hide_gen: 0,
+                });
             }
         }))
         .plugin(tauri_plugin_opener::init())

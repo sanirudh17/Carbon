@@ -120,7 +120,8 @@ export function executeWindowShow(
   // Cloaked settle AFTER the 2-rAF gate, BEFORE unhide+uncloak: lets a heavy
   // tree (library rows, async images) finish painting invisibly so the first
   // uncloaked frame is complete. Overlay stays 0 (instant).
-  settleMs: number = 0
+  settleMs: number = 0,
+  token?: number
 ): () => void {
   const epoch = ++showEpoch;
   const html = document.documentElement;
@@ -164,17 +165,26 @@ export function executeWindowShow(
         void html.offsetWidth;
         html.classList.remove('no-anim');
 
-        // Release native DWM cloak gate (forced present lands first, Rust-side)
-        const paintedCmd = windowName === 'overlay' ? 'overlay_painted' : 'enlarged_painted';
-        traceChoreo(`${windowName} invoking ${paintedCmd} (uncloak)`);
-        invoke(paintedCmd).catch(() => {});
-        invoke('choreo_notify_painted', { windowLabel: windowName }).catch(() => {});
+        // Allow Chromium's compositor to submit the unhidden DirectComposition frame
+        // to DWM before requesting Rust to lift the cloak gate.
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (cancelled || epoch !== showEpoch) return;
 
-        if (windowName === 'overlay') {
-          invoke('overlay_phase_ack', { phase: 'shown' }).catch(() => {});
-        }
+            // Release native DWM cloak gate (forced present lands first, Rust-side)
+            const paintedCmd = windowName === 'overlay' ? 'overlay_painted' : 'enlarged_painted';
+            traceChoreo(`${windowName} invoking ${paintedCmd} (uncloak)`);
+            // invoke(paintedCmd) token-guarded uncloak
+            invoke(paintedCmd, { token }).catch(() => {});
+            invoke('choreo_notify_painted', { windowLabel: windowName, token }).catch(() => {});
 
-        if (onRevealed) onRevealed();
+            if (windowName === 'overlay') {
+              invoke('overlay_phase_ack', { phase: 'shown' }).catch(() => {});
+            }
+
+            if (onRevealed) onRevealed();
+          });
+        });
         return;
       }
 

@@ -84,6 +84,35 @@ pub fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
 static OVERLAY_SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 static ENLARGED_SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Serialize, Clone, Debug)]
+pub struct OverlayOpenedPayload {
+    pub token: u64,
+    pub preview_enabled: bool,
+    pub target_app: Option<String>,
+    pub hide_gen: u64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct EnlargedOpenedPayload {
+    pub token: u64,
+}
+
+pub fn next_overlay_show_gen() -> u64 {
+    OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+pub fn next_enlarged_show_gen() -> u64 {
+    ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+pub fn invalidate_overlay_show_gen() {
+    OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+pub fn invalidate_enlarged_show_gen() {
+    ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Forces a synchronous present of the window's current raster while it is
 /// still cloaked, so the first uncloaked frame DWM composites is freshly
 /// painted — never a stale or unpainted (white/black) surface. Runs on the
@@ -107,13 +136,24 @@ fn present_window_now(win: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "windows"))]
 fn present_window_now(_win: &tauri::WebviewWindow) {}
 
-fn uncloak_overlay_if_current(app: &AppHandle, gen: u64) {
-    if OVERLAY_SHOW_GEN.load(Ordering::SeqCst) != gen {
-        return;
+fn uncloak_overlay_if_current(app: &AppHandle, token: Option<u64>) {
+    let current_gen = OVERLAY_SHOW_GEN.load(Ordering::SeqCst);
+    if let Some(t) = token {
+        if t != current_gen {
+            crate::paste::log_diag(&format!(
+                "[SHOW_OVERLAY] uncloak skipped: stale token {} (current {})",
+                t, current_gen
+            ));
+            return;
+        }
     }
     // A stale uncloak (e.g. the show's fallback firing after a quick hide)
     // must never revive the visibility flag on a hidden window.
     if get_overlay_phase() != OverlayPhase::Showing && get_overlay_phase() != OverlayPhase::Shown {
+        crate::paste::log_diag(&format!(
+            "[SHOW_OVERLAY] uncloak skipped: phase is {:?}",
+            get_overlay_phase()
+        ));
         return;
     }
     if let Some(win) = app.get_webview_window("overlay") {
@@ -129,14 +169,16 @@ fn uncloak_overlay_if_current(app: &AppHandle, gen: u64) {
     }
 }
 
-fn uncloak_enlarged_if_current(app: &AppHandle, gen: u64) {
-    if ENLARGED_SHOW_GEN.load(Ordering::SeqCst) != gen {
-        crate::paste::log_diag(&format!(
-            "[SHOW_MAIN] uncloak skipped: stale gen {} (current {})",
-            gen,
-            ENLARGED_SHOW_GEN.load(Ordering::SeqCst)
-        ));
-        return;
+fn uncloak_enlarged_if_current(app: &AppHandle, token: Option<u64>) {
+    let current_gen = ENLARGED_SHOW_GEN.load(Ordering::SeqCst);
+    if let Some(t) = token {
+        if t != current_gen {
+            crate::paste::log_diag(&format!(
+                "[SHOW_MAIN] uncloak skipped: stale token {} (current {})",
+                t, current_gen
+            ));
+            return;
+        }
     }
     if let Some(win) = app.get_webview_window("main") {
         // Skip a stale uncloak once the window is natively hidden again.
@@ -156,13 +198,13 @@ fn uncloak_enlarged_if_current(app: &AppHandle, gen: u64) {
 }
 
 /// Renderer confirms first painted frame after overlay show → reveal now.
-pub fn note_overlay_painted(app: &AppHandle) {
-    uncloak_overlay_if_current(app, OVERLAY_SHOW_GEN.load(Ordering::SeqCst));
+pub fn note_overlay_painted(app: &AppHandle, token: Option<u64>) {
+    uncloak_overlay_if_current(app, token);
 }
 
 /// Renderer confirms first painted frame after main show → reveal now.
-pub fn note_enlarged_painted(app: &AppHandle) {
-    uncloak_enlarged_if_current(app, ENLARGED_SHOW_GEN.load(Ordering::SeqCst));
+pub fn note_enlarged_painted(app: &AppHandle, token: Option<u64>) {
+    uncloak_enlarged_if_current(app, token);
 }
 
 pub static OVERLAY_CLOAKED: AtomicBool = AtomicBool::new(true);
@@ -659,7 +701,7 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     //    already guarantee the first uncloaked frame is real content.
     //  - The transparent controller background guarantees even a
     //    not-yet-painted region composites transparent — never white.
-    let _overlay_gen = OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let overlay_gen = OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     set_window_cloaked(&overlay_win, true);
 
     if let Ok(hwnd) = overlay_win.hwnd() {
@@ -706,7 +748,14 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     // Emit opened immediately so frontend can render skeleton instantly.
     // If a prewarm snapshot exists, push it *with* the open so the first
     // frame already has data — zero skeleton time like Pico's instant open.
-    let _ = app_handle.emit("overlay-opened", show_hide_gen);
+    let target_app = crate::paste::get_target_app_name();
+    let opened_payload = OverlayOpenedPayload {
+        token: overlay_gen,
+        preview_enabled: preview_on,
+        target_app,
+        hide_gen: show_hide_gen,
+    };
+    let _ = app_handle.emit("overlay-opened", &opened_payload);
     let cached_opt = {
         let mut cache = OVERLAY_PREWARM_CACHE.lock().unwrap();
         if cache.is_none() {
@@ -759,13 +808,13 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         crate::paste::log_diag("[HOTKEY] Overlay was open — showing main instead of toggling.");
         save_target_window(app_handle);
         let _ = main_win.eval("document.documentElement.classList.add('wm-hidden')");
-        let _enlarged_gen = ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let enlarged_gen = ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         set_window_cloaked(&main_win, true);
         let _ = main_win.unminimize();
         let show_res = main_win.show();
         let focus_res = main_win.set_focus();
         crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}, post-show is_visible={}", show_res, focus_res, main_win.is_visible().unwrap_or(false)));
-        let _ = app_handle.emit("enlarged-opened", ());
+        let _ = app_handle.emit("enlarged-opened", EnlargedOpenedPayload { token: enlarged_gen });
         return;
     }
     let is_visible = main_win.is_visible().unwrap_or(false);
@@ -777,7 +826,7 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         save_target_window(app_handle);
         crate::paste::capture_selection_snapshot();
         let _ = main_win.eval("document.documentElement.classList.add('wm-hidden')");
-        let _enlarged_gen = ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let enlarged_gen = ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         set_window_cloaked(&main_win, true);
         let _ = main_win.unminimize();
         let show_res = main_win.show();
@@ -796,7 +845,7 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
                 }
             }
         });
-        let _ = app_handle.emit("enlarged-opened", ());
+        let _ = app_handle.emit("enlarged-opened", EnlargedOpenedPayload { token: enlarged_gen });
     }
 }
 
@@ -809,6 +858,7 @@ pub fn note_enlarged_hide_ack(gen: u64) {
 }
 
 fn request_webview_enlarged_hide(app: &AppHandle) {
+    ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst);
     let gen = ENLARGED_HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     crate::paste::log_diag(&format!("[HIDE_MAIN] hide-requested gen={} emitted to webview", gen));
     let _ = app.emit_to("main", "enlarged-hide-requested", gen);
@@ -846,6 +896,7 @@ pub fn note_overlay_hide_ack(gen: u64) {
 /// mask class is left ON while invisible; the show path clears it after two
 /// presented frames so no stale/composited-white frame is ever revealed.
 fn request_webview_overlay_hide(app: &AppHandle) {
+    OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst);
     let gen = OVERLAY_HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = app.emit_to("overlay", "overlay-hide-requested", gen);
     let app2 = app.clone();
@@ -875,6 +926,7 @@ fn request_webview_overlay_hide(app: &AppHandle) {
 static HIDING_OVERLAY: AtomicBool = AtomicBool::new(false);
 
 pub fn hide_overlay_window(app: &AppHandle) {
+    OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst);
     // Prevent re-entrant calls (the Focused(false) event fires when we hide)
     if HIDING_OVERLAY.swap(true, Ordering::SeqCst) {
         crate::paste::log_diag("[HIDE_OVERLAY] Already executing hide_overlay_window (re-entrancy guard). Skipping.");
