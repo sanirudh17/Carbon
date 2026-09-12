@@ -86,7 +86,8 @@ test('ADDENDUM v19 STEP 1 - Reference setShow (present-ack show)', () => {
   const c = fs.readFileSync(p, 'utf-8');
   assert.ok(c.includes('export async function setShow(shell: HTMLElement, visible: boolean)'), 'setShow signature');
   assert.ok(c.includes("html().dataset.painted = '0';"), 'show re-arms painted=0');
-  assert.ok(c.includes('await win.show();'), 'show calls win.show() while cloaked');
+  assert.ok(c.includes('await win.show()'), 'show calls win.show() while cloaked');
+  assert.ok(c.includes('win.show() rejected (continuing)'), 'win.show() failure is loud and non-fatal (Rust already showed)');
   assert.ok(c.includes('void shell.offsetWidth;'), 'show forces repaint');
   assert.ok(c.includes('await raf2();'), 'show waits two presented frames');
   assert.ok(c.includes("html().dataset.painted = '1';"), 'show stamps painted=1');

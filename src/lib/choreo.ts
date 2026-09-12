@@ -25,11 +25,19 @@ export async function setShow(shell: HTMLElement, visible: boolean) {
     html().dataset.painted = '0';
     trace('setShow(true): showing (cloaked)');
     // Warn-only stall watchdog: a stuck gate must scream, never blind-show.
+    // Uses trace() (proven pipe) AND reportViolation so the stall is always
+    // terminal-visible even if one sink fails.
     const stall = window.setTimeout(() => {
+      trace('setShow(true): STALLED before ack_present (show/raf2/ack?)');
       reportViolation('I1', 'setShow(true) stalled before ack_present (show/raf2/ack?)');
     }, 3000);
     try {
-      await win.show();                    // Rust keeps window CLOAKED here
+      // Rust already showed the window (cloaked); this JS-side show is
+      // belt-and-braces. It must never fail the show: surface the error
+      // loudly and continue, since Rust-side show already happened.
+      await win.show().catch((e: unknown) => {
+        trace(`setShow(true): win.show() rejected (continuing): ${String(e)}`);
+      });
       trace('setShow(true): shown, forcing repaint');
       void shell.offsetWidth;              // force repaint
       await raf2();                        // two presented frames
