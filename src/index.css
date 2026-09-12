@@ -2666,6 +2666,24 @@ section:last-child {
   pointer-events: none !important;
 }
 
+/* Synchronous kids-veil: applied to #content in the SAME task the pane veil
+   lifts, hiding preview children instantly (transition none) so the
+   React-async #content fade can never expose a 1-frame full-content pop
+   (flash). Removed on the next frame; children then fade back via their own
+   `.overlay-preview > *` rules. Cleaned up defensively at idle/finalize. */
+#content.kids-veil .overlay-preview > * {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
+/* Async media (images/video decode after layout) must never pop white while
+   loading inside the preview: dark placeholder box instead. */
+.overlay-preview-content img,
+.preview-render img,
+.overlay-preview-content video {
+  background: rgba(10, 10, 12, 0.35);
+}
+
 .overlay-preview-head {
   display: flex;
   align-items: center;

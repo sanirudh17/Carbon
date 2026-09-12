@@ -684,6 +684,7 @@ fn enlarged_hide_ack(gen: u64) {
 
 #[tauri::command]
 fn hide_enlarged(window: WebviewWindow) -> Result<(), String> {
+    crate::paste::log_diag("[HIDE_MAIN] hide_enlarged invoked (webview fade done)");
     let _ = window.eval("document.documentElement.classList.add('wm-hidden')");
     paste::restore_target_window();
     // Windows stay warm: always hide, never close (instant next open).

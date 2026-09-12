@@ -128,16 +128,23 @@ fn uncloak_overlay_if_current(app: &AppHandle, gen: u64) {
             let _ = DwmFlush();
         }
         set_window_cloaked(&win, false);
+        crate::paste::log_diag("[SHOW_MAIN] uncloaked after forced present");
     }
 }
 
 fn uncloak_enlarged_if_current(app: &AppHandle, gen: u64) {
     if ENLARGED_SHOW_GEN.load(Ordering::SeqCst) != gen {
+        crate::paste::log_diag(&format!(
+            "[SHOW_MAIN] uncloak skipped: stale gen {} (current {})",
+            gen,
+            ENLARGED_SHOW_GEN.load(Ordering::SeqCst)
+        ));
         return;
     }
     if let Some(win) = app.get_webview_window("main") {
         // Skip a stale uncloak once the window is natively hidden again.
         if !win.is_visible().unwrap_or(false) {
+            crate::paste::log_diag("[SHOW_MAIN] uncloak skipped: main not natively visible");
             return;
         }
         // Present-while-cloaked: guarantee real pixels before DWM can show us.
@@ -760,7 +767,7 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         let _ = main_win.unminimize();
         let show_res = main_win.show();
         let focus_res = main_win.set_focus();
-        crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}", show_res, focus_res));
+        crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}, post-show is_visible={}", show_res, focus_res, main_win.is_visible().unwrap_or(false)));
         let _ = app_handle.emit("enlarged-opened", ());
         return;
     }
@@ -778,7 +785,7 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         let _ = main_win.unminimize();
         let show_res = main_win.show();
         let focus_res = main_win.set_focus();
-        crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}", show_res, focus_res));
+        crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}, post-show is_visible={}", show_res, focus_res, main_win.is_visible().unwrap_or(false)));
         // Windows sometimes refuses the first SetForegroundWindow while the
         // window is still materializing. One gentle retry after it settles
         // keeps Enter-to-paste reliable when the user keys in immediately.
@@ -806,6 +813,7 @@ pub fn note_enlarged_hide_ack(gen: u64) {
 
 fn request_webview_enlarged_hide(app: &AppHandle) {
     let gen = ENLARGED_HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    crate::paste::log_diag(&format!("[HIDE_MAIN] hide-requested gen={} emitted to webview", gen));
     let _ = app.emit_to("main", "enlarged-hide-requested", gen);
     let app2 = app.clone();
     thread::spawn(move || {

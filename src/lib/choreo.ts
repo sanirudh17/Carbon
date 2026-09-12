@@ -43,6 +43,11 @@ export function reportViolation(id: InvariantId, message: string): void {
   }
 }
 
+/** Terminal-visible trace for show/hide milestones (via Rust log pipe). */
+export function traceChoreo(msg: string): void {
+  invoke('log_client_event', { event: `[CHOREO] ${msg}` }).catch(() => {});
+}
+
 export function getViolations(): readonly InvariantViolation[] {
   return violations;
 }
@@ -171,6 +176,7 @@ export function executeWindowShow(
       // I1: ONLY after (load complete AND data-painted="1" AND two rAFs)
       if (windowLoaded && isPainted && framesSinceShow >= 2) {
         assertLayoutRoot();
+        traceChoreo(`${windowName} show gate opened (settle ${settleMs}ms)`);
         if (settleMs > 0) {
           await new Promise<void>((r) => window.setTimeout(r, settleMs));
           if (cancelled || epoch !== showEpoch) return;
@@ -186,6 +192,7 @@ export function executeWindowShow(
 
         // Release native DWM cloak gate (forced present lands first, Rust-side)
         const paintedCmd = windowName === 'overlay' ? 'overlay_painted' : 'enlarged_painted';
+        traceChoreo(`${windowName} invoking ${paintedCmd} (uncloak)`);
         invoke(paintedCmd).catch(() => {});
         invoke('choreo_notify_painted', { windowLabel: windowName }).catch(() => {});
 
@@ -382,6 +389,7 @@ export function createPreviewLayoutController(options: {
     if (options.previewPaneRef.current) {
       options.previewPaneRef.current.classList.remove('snap-veil', 'preview-out');
     }
+    document.getElementById('content')?.classList.remove('kids-veil');
 
     const prevPhase = options.previewPhaseRef.current;
     const resolvedTarget = typeof targetState === 'boolean' ? targetState : options.targetPreviewOpenRef.current;
@@ -491,8 +499,21 @@ export function createPreviewLayoutController(options: {
     }
 
     // Lift veil and preview-out — onto presented pixels (ack) or unchanged
-    // pixels (deduped resize), never onto an unpainted surface.
+    // pixels (deduped resize), never onto an unpainted surface. The kids-veil
+    // hides preview children SYNCHRONOUSLY here (the #content fade swap lands
+    // a frame later via React) so no full-content pop frame can escape; it is
+    // released on the next frame and the children fade back via their rules.
     options.previewPaneRef.current?.classList.remove('snap-veil', 'preview-out');
+    const contentEl = document.getElementById('content');
+    contentEl?.classList.add('kids-veil');
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      document.getElementById('content')?.classList.remove('kids-veil');
+    });
 
     options.previewPhaseRef.current = 'in';
     options.setPreviewPhase('in');
@@ -501,6 +522,7 @@ export function createPreviewLayoutController(options: {
     }
 
     timerId = window.setTimeout(() => {
+      document.getElementById('content')?.classList.remove('kids-veil');
       options.previewPhaseRef.current = 'idle';
       options.setPreviewPhase('idle');
       if (watchdogId) {

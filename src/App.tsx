@@ -14,7 +14,7 @@ import { check } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import type { Update } from '@tauri-apps/plugin-updater';
 import type { AppSettings } from './types';
-import { initPaintGate, executeWindowShow, executeWindowHide } from './lib/choreo';
+import { initPaintGate, executeWindowShow, executeWindowHide, traceChoreo } from './lib/choreo';
 
 declare global {
   interface Window {
@@ -254,16 +254,18 @@ export function App() {
     let cancelShow: (() => void) | null = null;
     let hideHandle: { cancel: () => void } | null = null;
 
-    const doHide = () => {
+    const doHide = (reason: string) => {
+      traceChoreo(`main doHide start (reason=${reason})`);
       if (cancelShow) cancelShow();
       hideHandle = executeWindowHide('main');
     };
 
-    window.__carbonRequestEnlargedHide = doHide;
+    window.__carbonRequestEnlargedHide = () => doHide('webview-hotkey');
 
     // Show choreography: gate + 150ms cloaked settle for the heavy library
     // tree (rows, async images) so the first uncloaked frame is complete.
     const unlistenOpened = listen('enlarged-opened', () => {
+      traceChoreo('main enlarged-opened received');
       if (hideHandle) hideHandle.cancel();
       cancelShow = executeWindowShow('main', undefined, 150);
     });
@@ -273,7 +275,7 @@ export function App() {
       if (typeof e.payload === 'number') {
         invoke('enlarged_hide_ack', { gen: e.payload }).catch(() => {});
       }
-      doHide();
+      doHide('hide-requested');
     });
 
     // If initial mount and window is visible, run paint gate

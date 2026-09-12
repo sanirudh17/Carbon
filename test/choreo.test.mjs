@@ -364,3 +364,48 @@ test('FLASHFIX2 - Tab expand: single content fade, no pane-level double animatio
     'children keep their own fade-in rules'
   );
 });
+
+test('MAIN-NOSHOW - Show/hide milestones are terminal-visible', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+  assert.ok(content.includes('traceChoreo'), 'choreo.ts must expose traceChoreo');
+  assert.ok(content.includes('show gate opened'), 'show gate must trace on open');
+  assert.ok(content.includes('invoking ${paintedCmd} (uncloak)'), 'painted ack must trace');
+  const appPath = path.join(SRC_DIR, 'App.tsx');
+  const app = fs.readFileSync(appPath, 'utf-8');
+  assert.ok(app.includes('main enlarged-opened received'), 'main open must trace receipt');
+  assert.ok(app.includes('main doHide start'), 'main hide must trace its trigger');
+  const hotkeyRsPath = path.join(SRC_TAURI_DIR, 'hotkey.rs');
+  const hotkey = fs.readFileSync(hotkeyRsPath, 'utf-8');
+  assert.ok(hotkey.includes('[SHOW_MAIN] uncloaked after forced present'), 'uncloak must log its result');
+  assert.ok(hotkey.includes('post-show is_visible='), 'show must log post-show visibility');
+  assert.ok(hotkey.includes('[HIDE_MAIN] hide-requested gen='), 'hide requests must log their gen');
+  const libRsPath = path.join(SRC_TAURI_DIR, 'lib.rs');
+  assert.ok(
+    fs.readFileSync(libRsPath, 'utf-8').includes('[HIDE_MAIN] hide_enlarged invoked'),
+    'native hide must log its invocation'
+  );
+});
+
+test('TAB-NEAT - Kids-veil closes the unveil pop-blip synchronously', () => {
+  const cssPath = path.join(SRC_DIR, 'index.css');
+  const css = fs.readFileSync(cssPath, 'utf-8');
+  assert.ok(css.includes('#content.kids-veil .overlay-preview > *'), 'kids-veil rule must exist');
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+  assert.ok(
+    content.includes("classList.add('kids-veil')"),
+    'unveil must apply the kids-veil synchronously'
+  );
+  assert.ok(
+    content.includes("classList.remove('kids-veil')"),
+    'kids-veil must be released and cleaned up'
+  );
+});
+
+test('TAB-NEAT - Async preview media never pops white while decoding', () => {
+  const cssPath = path.join(SRC_DIR, 'index.css');
+  const css = fs.readFileSync(cssPath, 'utf-8');
+  assert.ok(css.includes('.overlay-preview-content img'), 'preview images need a dark placeholder');
+  assert.ok(css.includes('rgba(10, 10, 12, 0.35)'), 'placeholder must be dark, never white');
+});

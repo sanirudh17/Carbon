@@ -41,7 +41,7 @@ import {
   getTypeColor,
   ClipTileIcon,
 } from './Icons';
-import { executeWindowHide } from '../lib/choreo';
+import { executeWindowHide, traceChoreo } from '../lib/choreo';
 
 declare global {
   interface Window {
@@ -1232,6 +1232,7 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
     if (!e.repeat && matchesHotkeyCombo(e, hotkeys.enlarged || 'Ctrl+Alt+X')) {
       e.preventDefault();
       e.stopPropagation();
+      traceChoreo('main webview hotkey-hide pressed');
       if (window.__carbonRequestEnlargedHide) {
         window.__carbonRequestEnlargedHide();
       } else {
@@ -1465,6 +1466,7 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
         return;
       }
       setPasteMenuOpen(false);
+      traceChoreo('main webview Escape-hide pressed');
       if (window.__carbonRequestEnlargedHide) {
         window.__carbonRequestEnlargedHide();
       } else {
