@@ -263,7 +263,7 @@ export function App() {
     window.__carbonRequestEnlargedHide = () => doHide('webview-hotkey');
 
     // Show choreography: warm invocations uncloak immediately after the 2-rAF
-    // paint gate (settleMs=0) to meet Invariant I6 (<=150ms) and eliminate S3 delays.
+    // paint gate (settleMs=0) to meet Invariant I1 and I5 (latency within baseline).
     const unlistenOpened = listen<{ token?: number }>('enlarged-opened', (e) => {
       traceChoreo('main enlarged-opened received');
       if (hideHandle) hideHandle.cancel();

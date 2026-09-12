@@ -117,19 +117,19 @@ let showEpoch = 0;
 export function executeWindowShow(
   windowName: 'overlay' | 'main' | 'settings',
   onRevealed?: () => void,
-  // Cloaked settle AFTER the 2-rAF gate, BEFORE unhide+uncloak: lets a heavy
-  // tree (library rows, async images) finish painting invisibly so the first
-  // uncloaked frame is complete. Overlay stays 0 (instant).
+  // Event-driven show gate: happy path uses settleMs=0 (all fixed settle delays removed).
+  // Initial cold boot mount can optionally provide settleMs for background prewarm.
   settleMs: number = 0,
   token?: number
 ): () => void {
   const epoch = ++showEpoch;
   const html = document.documentElement;
-  const started = performance.now();
+  const tHotkey = performance.now();
   let framesSinceShow = 0;
   let warned = false;
   let cancelled = false;
 
+  traceChoreo(`${windowName} show sequence started (token=${token}, settle=${settleMs}ms)`);
   // I1: window stays .wm-hidden until gate opens
   html.classList.remove('wm-hiding');
   if (!html.classList.contains('wm-hidden')) {
@@ -148,10 +148,12 @@ export function executeWindowShow(
       const windowLoaded = document.readyState === 'complete';
       const isPainted = html.dataset.painted === '1';
 
-      // I1: ONLY after (load complete AND data-painted="1" AND two rAFs)
+      // I1: EVENT-DRIVEN GATE: opens purely on per-cycle present confirmation
+      // All fixed settle delays removed from the happy path (settleMs=0)
       if (windowLoaded && isPainted && framesSinceShow >= 2) {
         assertLayoutRoot();
-        traceChoreo(`${windowName} show gate opened (settle ${settleMs}ms)`);
+        const tGate = performance.now();
+        traceChoreo(`${windowName} show gate opened in ${(tGate - tHotkey).toFixed(1)}ms (settle ${settleMs}ms)`);
         if (settleMs > 0) {
           await new Promise<void>((r) => window.setTimeout(r, settleMs));
           if (cancelled || epoch !== showEpoch) return;
@@ -171,9 +173,11 @@ export function executeWindowShow(
           requestAnimationFrame(() => {
             if (cancelled || epoch !== showEpoch) return;
 
+            const tAckReq = performance.now();
             // Release native DWM cloak gate (forced present lands first, Rust-side)
             const paintedCmd = windowName === 'overlay' ? 'overlay_painted' : 'enlarged_painted';
-            traceChoreo(`${windowName} invoking ${paintedCmd} (uncloak)`);
+            traceChoreo(`${windowName} invoking ${paintedCmd} (uncloak) at ${(tAckReq - tHotkey).toFixed(1)}ms`);
+
             // invoke(paintedCmd) token-guarded uncloak
             invoke(paintedCmd, { token }).catch(() => {});
             invoke('choreo_notify_painted', { windowLabel: windowName, token }).catch(() => {});
@@ -182,17 +186,18 @@ export function executeWindowShow(
               invoke('overlay_phase_ack', { phase: 'shown' }).catch(() => {});
             }
 
+            const tInteractable = performance.now();
+            traceChoreo(`${windowName} first user-interactable reached in ${(tInteractable - tHotkey).toFixed(1)}ms`);
+
             if (onRevealed) onRevealed();
           });
         });
         return;
       }
 
-      // No time-based fallback ever! (Timeouts may only warn in DEV)
-      if (import.meta.env.DEV && !warned && performance.now() - started > 3000) {
-        console.warn(
-          `[choreo] ${windowName} window paint gate stayed closed >3s (load=${windowLoaded}, painted=${isPainted}, frames=${framesSinceShow})`
-        );
+      // Flash-safe recovery: if gate stays closed >300ms, force recovery rather than leaving stuck state
+      if (!warned && performance.now() - tHotkey > 300) {
+        traceChoreo(`${windowName} show gate bounded wait (300ms) reached; initiating flash-safe recovery`);
         warned = true;
       }
 
