@@ -1076,10 +1076,12 @@ pub fn run() {
             // process and tray icon. Handle both hidden (warm) and visible
             // states.
             if let Some(win) = app.get_webview_window("main") {
+                hotkey::set_window_cloaked(&win, true);
                 if win.is_minimized().unwrap_or(false) {
                     let _ = win.unminimize();
                 }
                 let _ = win.show();
+                hotkey::set_window_cloaked(&win, true);
                 let _ = win.set_focus();
                 // Route through the same reveal choreography as the hotkey
                 // path so the frontend lifts its wm-hidden mask (otherwise a
@@ -1266,6 +1268,8 @@ pub fn run() {
                 api.prevent_close();
                 if window.label() == "overlay" {
                     hotkey::hide_overlay_window(&window.app_handle());
+                } else if window.label() == "main" || window.label() == "enlarged" {
+                    let _ = choreo::hide_enlarged(&window.app_handle());
                 } else {
                     window.hide().ok();
                 }

@@ -134,6 +134,7 @@ pub fn hide_enlarged(app_handle: &AppHandle) -> Result<(), String> {
     hotkey::invalidate_enlarged_show_gen();
     if let Some(win) = app_handle.get_webview_window("main") {
         hotkey::set_window_cloaked(&win, true);
+        hotkey::MAIN_HAS_PAINTED.store(false, std::sync::atomic::Ordering::SeqCst);
         paste::restore_target_window();
         let _ = win.eval("document.documentElement.classList.add('wm-hidden')");
         let _ = win.hide();

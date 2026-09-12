@@ -55,13 +55,13 @@ pub fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
             );
         }
     }
-    // Single choke point for the logical-visibility flag: every cloak and
+    // Single choke point for the logical-visibility flags: every cloak and
     // every painted-ack/fallback uncloak flows through here, so
-    // is_overlay_visible() can never go stale. The flag tracks the OVERLAY
-    // only — main-window (un)cloaks must not touch it, or every main show
-    // would fake an "overlay open" and break the enlarged toggle.
+    // is_overlay_visible() and is_main_visible() can never go stale.
     if window.label() == "overlay" {
         OVERLAY_CLOAKED.store(cloaked, Ordering::SeqCst);
+    } else if window.label() == "main" || window.label() == "enlarged" {
+        MAIN_CLOAKED.store(cloaked, Ordering::SeqCst);
     }
     crate::paste::log_diag(&format!(
         "[DWM_CLOAK] window='{}' cloaked={}",
@@ -75,6 +75,8 @@ pub fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
     let _ = window;
     if window.label() == "overlay" {
         OVERLAY_CLOAKED.store(cloaked, Ordering::SeqCst);
+    } else if window.label() == "main" || window.label() == "enlarged" {
+        MAIN_CLOAKED.store(cloaked, Ordering::SeqCst);
     }
 }
 
@@ -138,25 +140,76 @@ fn present_window_now(_win: &tauri::WebviewWindow) {}
 
 fn uncloak_overlay_if_current(app: &AppHandle, token: Option<u64>) {
     let current_gen = OVERLAY_SHOW_GEN.load(Ordering::SeqCst);
-    if let Some(t) = token {
-        if t != current_gen {
+    let expected_token = match token {
+        Some(t) if t == current_gen && t > 0 => t,
+        Some(t) => {
             crate::paste::log_diag(&format!(
                 "[SHOW_OVERLAY] uncloak skipped: stale token {} (current {})",
                 t, current_gen
             ));
             return;
         }
-    }
+        None => {
+            crate::paste::log_diag(&format!(
+                "[SHOW_OVERLAY] uncloak skipped: missing token (current {})",
+                current_gen
+            ));
+            return;
+        }
+    };
     // A stale uncloak (e.g. the show's fallback firing after a quick hide)
     // must never revive the visibility flag on a hidden window.
-    if get_overlay_phase() != OverlayPhase::Showing && get_overlay_phase() != OverlayPhase::Shown {
+    let phase = get_overlay_phase();
+    if phase != OverlayPhase::Showing && phase != OverlayPhase::Shown {
         crate::paste::log_diag(&format!(
             "[SHOW_OVERLAY] uncloak skipped: phase is {:?}",
-            get_overlay_phase()
+            phase
         ));
         return;
     }
     if let Some(win) = app.get_webview_window("overlay") {
+        let hwnd_raw = win.hwnd().map(|h| h.0).unwrap_or(std::ptr::null_mut());
+        let mut api_vis = win.is_visible().unwrap_or(false);
+        let cloaked = OVERLAY_CLOAKED.load(Ordering::SeqCst);
+
+        crate::paste::log_diag(&format!(
+            "[UNCLOAK_PRECOND] window='overlay' token={} current_gen={} api_visible={} cloaked={} phase={:?} hwnd={:?}",
+            expected_token, current_gen, api_vis, cloaked, phase, hwnd_raw
+        ));
+
+        // Invariant I3: Bounded wait up to 300ms for window visibility to settle.
+        if !api_vis {
+            crate::paste::log_diag("[SHOW_OVERLAY] waiting for native visibility (bounded up to 300ms)...");
+            let start = std::time::Instant::now();
+            while !api_vis && start.elapsed() < std::time::Duration::from_millis(300) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                if OVERLAY_SHOW_GEN.load(Ordering::SeqCst) != expected_token {
+                    crate::paste::log_diag(&format!(
+                        "[SHOW_OVERLAY] uncloak aborted during wait: generation changed to {}",
+                        OVERLAY_SHOW_GEN.load(Ordering::SeqCst)
+                    ));
+                    return;
+                }
+                let cur_phase = get_overlay_phase();
+                if cur_phase != OverlayPhase::Showing && cur_phase != OverlayPhase::Shown {
+                    crate::paste::log_diag(&format!(
+                        "[SHOW_OVERLAY] uncloak aborted during wait: phase changed to {:?}",
+                        cur_phase
+                    ));
+                    return;
+                }
+                api_vis = win.is_visible().unwrap_or(false);
+            }
+        }
+
+        if !api_vis {
+            crate::paste::log_diag("[SHOW_OVERLAY] uncloak recovery: overlay not natively visible after 300ms. Executing flash-safe recovery.");
+            set_window_cloaked(&win, true);
+            let _ = win.hide();
+            set_overlay_phase(OverlayPhase::Hidden);
+            return;
+        }
+
         // Present-while-cloaked: guarantee real pixels before DWM can show us.
         present_window_now(&win);
         #[cfg(target_os = "windows")]
@@ -165,27 +218,65 @@ fn uncloak_overlay_if_current(app: &AppHandle, token: Option<u64>) {
             let _ = DwmFlush();
         }
         set_window_cloaked(&win, false);
-        crate::paste::log_diag("[SHOW_MAIN] uncloaked after forced present");
+        crate::paste::log_diag("[SHOW_OVERLAY] uncloaked after forced present");
     }
 }
 
 fn uncloak_enlarged_if_current(app: &AppHandle, token: Option<u64>) {
     let current_gen = ENLARGED_SHOW_GEN.load(Ordering::SeqCst);
-    if let Some(t) = token {
-        if t != current_gen {
+    let expected_token = match token {
+        Some(t) if t == current_gen && t > 0 => t,
+        Some(t) => {
             crate::paste::log_diag(&format!(
                 "[SHOW_MAIN] uncloak skipped: stale token {} (current {})",
                 t, current_gen
             ));
             return;
         }
-    }
-    if let Some(win) = app.get_webview_window("main") {
-        // Skip a stale uncloak once the window is natively hidden again.
-        if !win.is_visible().unwrap_or(false) {
-            crate::paste::log_diag("[SHOW_MAIN] uncloak skipped: main not natively visible");
+        None => {
+            crate::paste::log_diag(&format!(
+                "[SHOW_MAIN] uncloak skipped: missing token (current {})",
+                current_gen
+            ));
             return;
         }
+    };
+    if let Some(win) = app.get_webview_window("main") {
+        let hwnd_raw = win.hwnd().map(|h| h.0).unwrap_or(std::ptr::null_mut());
+        let mut api_vis = win.is_visible().unwrap_or(false);
+        let cloaked = MAIN_CLOAKED.load(Ordering::SeqCst);
+
+        crate::paste::log_diag(&format!(
+            "[UNCLOAK_PRECOND] window='main' token={} current_gen={} api_visible={} cloaked={} hwnd={:?}",
+            expected_token, current_gen, api_vis, cloaked, hwnd_raw
+        ));
+
+        // Invariant I3: Bounded wait up to 300ms for window visibility to settle.
+        if !api_vis {
+            crate::paste::log_diag("[SHOW_MAIN] waiting for native visibility (bounded up to 300ms)...");
+            let start = std::time::Instant::now();
+            while !api_vis && start.elapsed() < std::time::Duration::from_millis(300) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                if ENLARGED_SHOW_GEN.load(Ordering::SeqCst) != expected_token {
+                    crate::paste::log_diag(&format!(
+                        "[SHOW_MAIN] uncloak aborted during wait: generation changed to {}",
+                        ENLARGED_SHOW_GEN.load(Ordering::SeqCst)
+                    ));
+                    return;
+                }
+                api_vis = win.is_visible().unwrap_or(false);
+            }
+        }
+
+        if !api_vis {
+            crate::paste::log_diag("[SHOW_MAIN] uncloak recovery: main not natively visible after 300ms. Executing flash-safe recovery.");
+            set_window_cloaked(&win, true);
+            let _ = win.hide();
+            MAIN_CLOAKED.store(true, Ordering::SeqCst);
+            MAIN_HAS_PAINTED.store(false, Ordering::SeqCst);
+            return;
+        }
+
         // Present-while-cloaked: guarantee real pixels before DWM can show us.
         present_window_now(&win);
         #[cfg(target_os = "windows")]
@@ -194,6 +285,8 @@ fn uncloak_enlarged_if_current(app: &AppHandle, token: Option<u64>) {
             let _ = DwmFlush();
         }
         set_window_cloaked(&win, false);
+        MAIN_HAS_PAINTED.store(true, Ordering::SeqCst);
+        crate::paste::log_diag("[SHOW_MAIN] uncloaked after forced present");
     }
 }
 
@@ -208,6 +301,8 @@ pub fn note_enlarged_painted(app: &AppHandle, token: Option<u64>) {
 }
 
 pub static OVERLAY_CLOAKED: AtomicBool = AtomicBool::new(true);
+pub static MAIN_CLOAKED: AtomicBool = AtomicBool::new(true);
+pub static MAIN_HAS_PAINTED: AtomicBool = AtomicBool::new(false);
 
 /// Epoch-milliseconds of the last overlay cloak, used for diagnostics around
 /// the toggle path (see handle_overlay_hotkey). 0 = never hidden this run.
@@ -236,6 +331,10 @@ pub fn is_overlay_visible() -> bool {
     !OVERLAY_CLOAKED.load(Ordering::SeqCst)
 }
 
+pub fn is_main_visible() -> bool {
+    !MAIN_CLOAKED.load(Ordering::SeqCst) && MAIN_HAS_PAINTED.load(Ordering::SeqCst)
+}
+
 /// Re-cloak a window after an uncloaked off-screen present: show/hide cycles
 /// (e.g. the first-paint prewarm) can clear the DWM cloak flag on some
 /// drivers, which would leave a warm window one uncloaked show away from a
@@ -243,6 +342,20 @@ pub fn is_overlay_visible() -> bool {
 pub fn recloak_window(app: &AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         set_window_cloaked(&win, true);
+        if label == "main" || label == "enlarged" {
+            MAIN_HAS_PAINTED.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+pub fn dismiss_main(app: &AppHandle) {
+    let should_dismiss = is_main_visible()
+        || app
+            .get_webview_window("main")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+    if should_dismiss {
+        let _ = crate::choreo::hide_enlarged(app);
     }
 }
 
@@ -467,6 +580,15 @@ pub fn prewarm_windows(app: &AppHandle) {
             set_window_cloaked(&win, true);
         }
 
+        if let Some(main_win) = app.get_webview_window("main") {
+            let mat = crate::vibrancy::WindowMaterial::from_str(&settings.window_material);
+            crate::vibrancy::set_round_corners(&main_win);
+            crate::vibrancy::apply_window_material(&main_win, mat);
+            crate::vibrancy::set_window_default_background(&main_win, mat, &settings.theme);
+            crate::webview_bg::set_webview_transparent_background(main_win.as_ref());
+            set_window_cloaked(&main_win, true);
+        }
+
         // Warm DB cache and push snapshot directly into WebViews while hidden
         if let Ok(json) = serde_json::to_string(&settings) {
             for label in ["overlay", "main", "pill", "argprompt"] {
@@ -595,14 +717,21 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     if phase == OverlayPhase::Hiding {
         crate::paste::log_diag("[HOTKEY] Re-show during hide: cancelling hide and revealing.");
         set_overlay_phase(OverlayPhase::Showing);
-        // Carry the current hide generation in the cancel event so the webview
-        // can floor stale hide-requests: under hotkey spam the cancel and an
-        // older hide-requested can arrive out of order, and running the stale
-        // fade after the cancel hides the just re-shown overlay (a "missed"
-        // show tap). Bump first so the floor also covers this cancel's own
-        // request generation.
+        let overlay_gen = OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         let cancel_gen = OVERLAY_HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        let _ = app_handle.emit_to("overlay", "overlay-cancel-hide", cancel_gen);
+        #[derive(Serialize, Clone, Debug)]
+        struct OverlayCancelHidePayload {
+            token: u64,
+            hide_gen: u64,
+        }
+        let _ = app_handle.emit_to(
+            "overlay",
+            "overlay-cancel-hide",
+            OverlayCancelHidePayload {
+                token: overlay_gen,
+                hide_gen: cancel_gen,
+            },
+        );
         let _ = overlay_win.set_focus();
         return;
     }
@@ -627,17 +756,17 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     // Normalized behavior: the overlay never opens on top of an already-open
     // main window (that "overlay pops inside the main app" confusion). If the
     // library is visible, just bring it to front instead.
+    // S1 Fix: only take this branch if main is actually open and painted (not cloaked/hidden).
     if let Some(main_win) = app_handle.get_webview_window("main") {
-        if main_win.is_visible().unwrap_or(false) {
-            crate::paste::log_diag("[HOTKEY] Main is open — focusing it instead of opening overlay.");
-            if main_win.is_minimized().unwrap_or(false) {
-                let _ = main_win.unminimize();
-            }
-            let _ = main_win.show();
+        if is_main_visible() && main_win.is_visible().unwrap_or(false) && !main_win.is_minimized().unwrap_or(false) {
+            crate::paste::log_diag("[HOTKEY] Main is open and visible — focusing it instead of opening overlay.");
             let _ = main_win.set_focus();
             return;
         }
     }
+
+    // Invariant I4: Exactly one app window visible at any instant (mutual exclusion)
+    dismiss_main(app_handle);
 
     set_overlay_phase(OverlayPhase::Showing);
 
@@ -740,6 +869,9 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     if overlay_win.is_minimized().unwrap_or(false) {
         let _ = overlay_win.unminimize();
     }
+    // Re-assert cloak immediately after show/unminimize: Win32 ShowWindow /
+    // SetWindowPos can clear DWMWA_CLOAK on visibility transitions.
+    set_window_cloaked(&overlay_win, true);
     let focus_res = overlay_win.set_focus();
     crate::paste::log_diag(&format!(
         "[HOTKEY] overlay_win.set_focus() -> {:?}",
@@ -812,12 +944,15 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         set_window_cloaked(&main_win, true);
         let _ = main_win.unminimize();
         let show_res = main_win.show();
+        // Re-assert cloak immediately after show/unminimize: Win32 ShowWindow /
+        // SetWindowPos can clear DWMWA_CLOAK on visibility transitions.
+        set_window_cloaked(&main_win, true);
         let focus_res = main_win.set_focus();
         crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}, post-show is_visible={}", show_res, focus_res, main_win.is_visible().unwrap_or(false)));
         let _ = app_handle.emit("enlarged-opened", EnlargedOpenedPayload { token: enlarged_gen });
         return;
     }
-    let is_visible = main_win.is_visible().unwrap_or(false);
+    let is_visible = is_main_visible() && main_win.is_visible().unwrap_or(false);
     crate::paste::log_diag(&format!("[HOTKEY] Main window state: is_visible={}", is_visible));
     if is_visible {
         crate::paste::log_diag("[HOTKEY] Main window is visible. Requesting choreographed fade-hide via webview...");
@@ -830,6 +965,9 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         set_window_cloaked(&main_win, true);
         let _ = main_win.unminimize();
         let show_res = main_win.show();
+        // Re-assert cloak immediately after show/unminimize: Win32 ShowWindow /
+        // SetWindowPos can clear DWMWA_CLOAK on visibility transitions.
+        set_window_cloaked(&main_win, true);
         let focus_res = main_win.set_focus();
         crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}, post-show is_visible={}", show_res, focus_res, main_win.is_visible().unwrap_or(false)));
         // Windows sometimes refuses the first SetForegroundWindow while the

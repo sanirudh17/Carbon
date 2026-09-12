@@ -900,18 +900,25 @@ export const QuickOverlay: React.FC = () => {
         });
     });
 
-    const unlistenCancelHide = safeListen('overlay-cancel-hide', () => {
-      logClient('Received overlay-cancel-hide event.');
-      if (pendingHideRef.current) {
-        pendingHideRef.current.cancel();
-        pendingHideRef.current = null;
+    const unlistenCancelHide = safeListen<{ token?: number; hide_gen?: number } | number>(
+      'overlay-cancel-hide',
+      (e) => {
+        logClient('Received overlay-cancel-hide event.');
+        if (pendingHideRef.current) {
+          pendingHideRef.current.cancel();
+          pendingHideRef.current = null;
+        }
+        overlayPhaseRef.current = 'showing';
+        invoke('overlay_phase_ack', { phase: 'showing' }).catch(() => {});
+        const payload = e?.payload;
+        const token = typeof payload === 'object' && payload !== null && typeof payload.token === 'number'
+          ? payload.token
+          : (typeof payload === 'number' ? payload : undefined);
+        executeWindowShow('overlay', () => {
+          overlayPhaseRef.current = 'shown';
+        }, 0, token);
       }
-      overlayPhaseRef.current = 'showing';
-      invoke('overlay_phase_ack', { phase: 'showing' }).catch(() => {});
-      executeWindowShow('overlay', () => {
-        overlayPhaseRef.current = 'shown';
-      });
-    });
+    );
 
     const unlistenHideReq = safeListen<number>('overlay-hide-requested', (e) => {
       logClient(`Received overlay-hide-requested (gen=${e.payload}).`);
