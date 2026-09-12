@@ -1368,6 +1368,7 @@ pub fn run() {
             choreo::choreo_set_overlay_preview,
             choreo::choreo_hide_overlay,
             choreo::choreo_hide_enlarged,
+            choreo::choreo_present_ack,
             choreo::choreo_notify_painted
         ])
         .run(tauri::generate_context!())

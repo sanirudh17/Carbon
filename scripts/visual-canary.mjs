@@ -1,11 +1,14 @@
 /**
- * Visual Canary Transition Auditor for Carbon Quick Overlay (ADDENDUM v16)
+ * Visual Canary Transition Auditor for Carbon Quick Overlay (ADDENDUM v17)
  *
  * Emulates frame-by-frame layout transitions to verify:
  *   1. Opacity is 0 at the instant window size changes (Invariant I2).
- *   2. Unified Protocol for Tab: content-out (60ms, opacity 0) -> SYNCHRONOUS setSize in same task -> two rAF -> content-in (100ms, translateX settle).
+ *   2. Unified Protocol for Tab:
+ *      t0: Add .wm-resizing + begin content-out (60ms).
+ *      t1: SYNCHRONOUS setSize in same task as opacity-0 commit at 60ms.
+ *      t2: Two rAFs -> remove .wm-resizing together with content-in start (100ms).
  *   3. Layout-root count === 1 sampled every rAF during Tab toggles (F2.3).
- *   4. Interrupted transitions finalize immediately without leaking .snap-veil or .preview-out.
+ *   4. Interrupted transitions finalize immediately without leaking .wm-resizing, .snap-veil or .preview-out.
  *   5. Rapid toggle audit across 20 cycles completes with zero violations.
  */
 
@@ -33,6 +36,8 @@ class SimulatedOverlayChoreography {
     this.sampleLayoutRoot();
     this.targetOpen = next;
     this.previewPhase = 'out';
+    // t0: Add .wm-resizing + begin content-out (60ms)
+    this.classes.add('wm-resizing');
     this.classes.add('preview-out');
   }
 
@@ -41,8 +46,13 @@ class SimulatedOverlayChoreography {
     this.sampleLayoutRoot();
     this.classes.add('snap-veil');
 
+    // Check F2: .wm-resizing must be active at t1
+    if (!this.classes.has('wm-resizing')) {
+      this.violations.push('F2: .wm-resizing must be active at setSize (t1)');
+    }
+
     // Check I2: opacity must be 0 when setSize is called
-    const opacity = this.classes.has('snap-veil') || this.classes.has('preview-out') ? 0 : 1;
+    const opacity = this.classes.has('snap-veil') || this.classes.has('preview-out') || this.classes.has('wm-resizing') ? 0 : 1;
     if (opacity !== 0) {
       this.violations.push(`I2: setSize(${next}) called with opacity ${opacity}`);
     }
@@ -57,6 +67,8 @@ class SimulatedOverlayChoreography {
     this.sampleLayoutRoot();
     if (this.previewPhase === 'snap') {
       if (ticks >= 2) {
+        // t2: Two rAFs -> remove .wm-resizing together with content-in start
+        this.classes.delete('wm-resizing');
         this.classes.delete('snap-veil');
         this.classes.delete('preview-out');
         this.previewPhase = 'in';
@@ -67,6 +79,7 @@ class SimulatedOverlayChoreography {
 
   settle100ms() {
     this.sampleLayoutRoot();
+    this.classes.delete('wm-resizing');
     this.classes.delete('snap-veil');
     this.classes.delete('preview-out');
     this.previewPhase = 'idle';
@@ -83,33 +96,40 @@ class SimulatedOverlayChoreography {
 }
 
 // ── Run Canary Audit Simulation ──
-console.log('Running Visual Canary Audit for Carbon Choreography (v16)...');
+console.log('Running Visual Canary Audit for Carbon Choreography (v17)...');
 
 const sim = new SimulatedOverlayChoreography();
 
-// Test 1: Expand protocol (60ms content-out -> sync setSize -> two rAF -> 100ms content-in)
+// Test 1: Expand protocol (t0 .wm-resizing + 60ms content-out -> sync setSize -> two rAF -> remove mask + 100ms content-in)
 sim.toggle(true);
-if (sim.previewPhase !== 'out' || !sim.classes.has('preview-out')) throw new Error('Expand must enter phase "out" with .preview-out');
+if (sim.previewPhase !== 'out' || !sim.classes.has('preview-out') || !sim.classes.has('wm-resizing')) {
+  throw new Error('Expand must enter phase "out" with .preview-out and .wm-resizing at t0');
+}
 sim.step60ms(true);
 if (!sim.classes.has('snap-veil')) throw new Error('Expand setSize must veil behind opacity 0');
 if (sim.previewPhase !== 'snap') throw new Error('Expand must enter phase "snap"');
 sim.stepRaf(1);
 if (sim.previewPhase !== 'snap') throw new Error('Expand must hold snap on frame 1');
+if (!sim.classes.has('wm-resizing')) throw new Error('Mask must stay active during frame 1');
 sim.stepRaf(2);
 if (sim.previewPhase !== 'in') throw new Error('Expand must transition to phase "in" after 2 rAFs');
+if (sim.classes.has('wm-resizing')) throw new Error('Mask must be removed at t2 with content-in');
 sim.settle100ms();
 if (sim.previewPhase !== 'idle' || !sim.previewOpen) throw new Error('Expand must settle to idle with previewOpen=true');
-console.log('  ✓ Expand 60ms content-out -> sync setSize -> two rAF -> 100ms sequence passed');
+console.log('  ✓ Expand t0 mask -> 60ms content-out -> sync setSize -> two rAF -> t2 unmask + 100ms sequence passed');
 
-// Test 2: Collapse protocol (60ms content-out -> sync setSize -> two rAF -> 100ms content-in)
+// Test 2: Collapse protocol (t0 mask -> 60ms content-out -> sync setSize -> two rAF -> t2 unmask + 100ms content-in)
 sim.toggle(false);
-if (sim.previewPhase !== 'out' || !sim.classes.has('preview-out')) throw new Error('Collapse must enter phase "out" with .preview-out');
+if (sim.previewPhase !== 'out' || !sim.classes.has('preview-out') || !sim.classes.has('wm-resizing')) {
+  throw new Error('Collapse must enter phase "out" with .preview-out and .wm-resizing at t0');
+}
 sim.step60ms(false);
 if (!sim.classes.has('snap-veil')) throw new Error('Collapse setSize must veil behind opacity 0');
 sim.stepRaf(2);
+if (sim.classes.has('wm-resizing')) throw new Error('Collapse must remove mask at t2');
 sim.settle100ms();
 if (sim.previewPhase !== 'idle' || sim.previewOpen) throw new Error('Collapse must settle to idle with previewOpen=false');
-console.log('  ✓ Collapse 60ms content-out -> sync setSize -> two rAF -> 100ms sequence passed');
+console.log('  ✓ Collapse t0 mask -> 60ms content-out -> sync setSize -> two rAF -> t2 unmask + 100ms sequence passed');
 
 // Test 3: Rapid 20-toggle audit with continuous layout root sampling
 for (let i = 0; i < 20; i++) {

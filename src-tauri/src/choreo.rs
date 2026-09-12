@@ -101,7 +101,7 @@ pub fn hide_enlarged(app_handle: &AppHandle) -> Result<(), String> {
     if let Some(win) = app_handle.get_webview_window("main") {
         hotkey::set_window_cloaked(&win, true);
         paste::restore_target_window();
-        let _ = win.eval("document.documentElement.classList.add('wm-hidden')");
+        let _ = win.eval("document.documentElement.setAttribute('data-painted', '0'); document.documentElement.classList.add('wm-hidden');");
         let _ = win.hide();
     }
     Ok(())
@@ -137,6 +137,16 @@ pub fn choreo_hide_overlay(app_handle: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn choreo_hide_enlarged(app_handle: AppHandle) -> Result<(), String> {
     hide_enlarged(&app_handle)
+}
+
+#[tauri::command]
+pub fn choreo_present_ack(
+    app_handle: AppHandle,
+    window_label: String,
+    token: u64,
+) -> Result<(), String> {
+    hotkey::note_present_ack(&app_handle, &window_label, token);
+    Ok(())
 }
 
 #[tauri::command]

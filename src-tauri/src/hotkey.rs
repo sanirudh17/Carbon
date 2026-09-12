@@ -121,14 +121,48 @@ fn uncloak_enlarged_if_current(app: &AppHandle, gen: u64) {
     }
 }
 
-/// Renderer confirms first painted frame after overlay show → reveal now.
-pub fn note_overlay_painted(app: &AppHandle) {
-    uncloak_overlay_if_current(app, OVERLAY_SHOW_GEN.load(Ordering::SeqCst));
+pub static CURRENT_PRESENT_TOKEN: AtomicU64 = AtomicU64::new(0);
+
+/// Called by choreo_present_ack command when frontend confirms fresh paint + 2 rAFs.
+/// Rust uncloaks ONLY on ack(token == CURRENT_PRESENT_TOKEN).
+pub fn note_present_ack(app: &AppHandle, window_label: &str, token: u64) {
+    let current = CURRENT_PRESENT_TOKEN.load(Ordering::SeqCst);
+    if token != current {
+        crate::paste::log_diag(&format!(
+            "[CHOREO] Stale/duplicate present ack token {} rejected (current {})",
+            token, current
+        ));
+        return;
+    }
+    if let Some(win) = app.get_webview_window(window_label) {
+        if !win.is_visible().unwrap_or(false) {
+            crate::paste::log_diag("[CHOREO] Skip uncloak: window not visible.");
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows::Win32::Graphics::Dwm::DwmFlush;
+            let _ = DwmFlush();
+        }
+        set_window_cloaked(&win, false);
+        crate::paste::log_diag(&format!(
+            "[CHOREO] Present ack token {} verified — uncloaked {}.",
+            token, window_label
+        ));
+        let _ = win.emit("choreo:uncloaked", token);
+    }
 }
 
-/// Renderer confirms first painted frame after main show → reveal now.
+/// Renderer confirms first painted frame after overlay show
+pub fn note_overlay_painted(app: &AppHandle) {
+    crate::paste::log_diag("[CHOREO] note_overlay_painted received.");
+    let _ = app;
+}
+
+/// Renderer confirms first painted frame after main show
 pub fn note_enlarged_painted(app: &AppHandle) {
-    uncloak_enlarged_if_current(app, ENLARGED_SHOW_GEN.load(Ordering::SeqCst));
+    crate::paste::log_diag("[CHOREO] note_enlarged_painted received.");
+    let _ = app;
 }
 
 pub static OVERLAY_CLOAKED: AtomicBool = AtomicBool::new(true);
@@ -625,6 +659,7 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     //    already guarantee the first uncloaked frame is real content.
     //  - The transparent controller background guarantees even a
     //    not-yet-painted region composites transparent — never white.
+    let token = CURRENT_PRESENT_TOKEN.fetch_add(1, Ordering::SeqCst) + 1;
     let _overlay_gen = OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     set_window_cloaked(&overlay_win, true);
 
@@ -660,6 +695,7 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     // Supported show path: guarantees the WebView2 controller is marked
     // visible (the raw SetWindowPos above cannot do that).
     let _ = overlay_win.show();
+    let _ = overlay_win.emit("choreo:present-check", token);
 
     if overlay_win.is_minimized().unwrap_or(false) {
         let _ = overlay_win.unminimize();
@@ -725,11 +761,13 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         crate::paste::log_diag("[HOTKEY] Overlay was open — showing main instead of toggling.");
         save_target_window(app_handle);
         let _ = main_win.eval("document.documentElement.classList.add('wm-hidden')");
+        let token = CURRENT_PRESENT_TOKEN.fetch_add(1, Ordering::SeqCst) + 1;
         let _enlarged_gen = ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         set_window_cloaked(&main_win, true);
         let _ = main_win.unminimize();
         let show_res = main_win.show();
         let focus_res = main_win.set_focus();
+        let _ = main_win.emit("choreo:present-check", token);
         crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}", show_res, focus_res));
         let _ = app_handle.emit("enlarged-opened", ());
         return;
@@ -743,11 +781,13 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         save_target_window(app_handle);
         crate::paste::capture_selection_snapshot();
         let _ = main_win.eval("document.documentElement.classList.add('wm-hidden')");
+        let token = CURRENT_PRESENT_TOKEN.fetch_add(1, Ordering::SeqCst) + 1;
         let _enlarged_gen = ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         set_window_cloaked(&main_win, true);
         let _ = main_win.unminimize();
         let show_res = main_win.show();
         let focus_res = main_win.set_focus();
+        let _ = main_win.emit("choreo:present-check", token);
         crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}", show_res, focus_res));
         // Windows sometimes refuses the first SetForegroundWindow while the
         // window is still materializing. One gentle retry after it settles
@@ -850,6 +890,7 @@ pub fn hide_overlay_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("overlay") {
         set_window_cloaked(&win, true);
         OVERLAY_CLOAKED.store(true, Ordering::SeqCst);
+        let _ = win.eval("document.documentElement.setAttribute('data-painted', '0'); document.documentElement.classList.add('wm-hidden');");
         let hide_res = win.hide();
         crate::paste::log_diag(&format!("[HIDE_OVERLAY] win.hide() returned {:?}", hide_res));
     } else {

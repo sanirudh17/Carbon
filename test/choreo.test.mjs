@@ -247,4 +247,127 @@ test('ADDENDUM v16 - F2: Single-Layout Tab with continuous rAF sampling', () => 
   );
 });
 
+test('ADDENDUM v17 - F1: Per-show present ack and stale data-painted re-arm', () => {
+  const hotkeyRsPath = path.join(SRC_TAURI_DIR, 'hotkey.rs');
+  const hotkeyContent = fs.readFileSync(hotkeyRsPath, 'utf-8');
+
+  // 1. Monotonically increasing present token & note_present_ack in hotkey.rs
+  assert.ok(
+    hotkeyContent.includes('CURRENT_PRESENT_TOKEN'),
+    'hotkey.rs must define CURRENT_PRESENT_TOKEN'
+  );
+  assert.ok(
+    hotkeyContent.includes('pub fn note_present_ack'),
+    'hotkey.rs must define note_present_ack'
+  );
+  assert.ok(
+    hotkeyContent.includes('choreo:present-check'),
+    'hotkey.rs must emit choreo:present-check with token'
+  );
+
+  // 2. data-painted re-armed to 0 on hide
+  assert.ok(
+    hotkeyContent.includes("data-painted', '0'"),
+    'hotkey.rs must re-arm data-painted to 0 on hide'
+  );
+
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
+  assert.ok(
+    choreoContent.includes("dataset.painted = '0'"),
+    'choreo.ts must re-arm dataset.painted to 0 on hide'
+  );
+
+  // 3. Frontend present-check listener and ack
+  assert.ok(
+    choreoContent.includes("listen<number>('choreo:present-check'"),
+    'choreo.ts must listen to choreo:present-check'
+  );
+  assert.ok(
+    choreoContent.includes("invoke('choreo_present_ack'"),
+    'choreo.ts must reply with choreo_present_ack'
+  );
+
+  // 4. Command registration in src-tauri/src/lib.rs
+  const libRsPath = path.join(SRC_TAURI_DIR, 'lib.rs');
+  const libRsContent = fs.readFileSync(libRsPath, 'utf-8');
+  assert.ok(
+    libRsContent.includes('choreo::choreo_present_ack'),
+    'lib.rs must register choreo_present_ack command'
+  );
+
+  // 5. CalculateNativeWinOcclusion occlusion flags in additionalBrowserArgs
+  const tauriConfPath = path.join(ROOT_DIR, 'src-tauri', 'tauri.conf.json');
+  const tauriConfContent = fs.readFileSync(tauriConfPath, 'utf-8');
+  assert.ok(
+    tauriConfContent.includes('CalculateNativeWinOcclusion'),
+    'tauri.conf.json must include CalculateNativeWinOcclusion'
+  );
+  assert.ok(
+    hotkeyContent.includes('CalculateNativeWinOcclusion'),
+    'hotkey.rs must include CalculateNativeWinOcclusion'
+  );
+});
+
+test('ADDENDUM v17 - F2: Full-protocol mask (.wm-resizing from t0 to t2)', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
+
+  // t0: Add .wm-resizing
+  assert.ok(
+    choreoContent.includes("html.classList.add('wm-resizing');"),
+    'choreo.ts must add .wm-resizing at t0'
+  );
+
+  // t2: Remove .wm-resizing together with content-in start
+  assert.ok(
+    choreoContent.includes("html.classList.remove('wm-resizing');"),
+    'choreo.ts must remove .wm-resizing at t2'
+  );
+
+  // CSS defines --glass-base: transparent !important under .wm-resizing
+  const cssPath = path.join(SRC_DIR, 'index.css');
+  const cssContent = fs.readFileSync(cssPath, 'utf-8');
+  assert.ok(
+    cssContent.includes('html.wm-resizing') && cssContent.includes('--glass-base: transparent !important;'),
+    'index.css must set --glass-base: transparent !important under html.wm-resizing'
+  );
+});
+
+test('ADDENDUM v17 - F3: Single live layout root and Canary diagnostics', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
+
+  // assertLayoutRoot logs offending selectors
+  assert.ok(
+    choreoContent.includes('rootDetails') && choreoContent.includes('[CHOREO INVARIANT VIOLATION I3]'),
+    'assertLayoutRoot must report detailed selectors of mounted roots'
+  );
+
+  // Static check: QuickOverlay renders exactly one layout layer
+  const quickOverlayPath = path.join(SRC_DIR, 'components', 'QuickOverlay.tsx');
+  const quickOverlayContent = fs.readFileSync(quickOverlayPath, 'utf-8');
+  const occurrences = (quickOverlayContent.match(/data-carbon-layout-layer="overlay"/g) || []).length;
+  assert.equal(
+    occurrences,
+    1,
+    'QuickOverlay must render exactly one data-carbon-layout-layer="overlay"'
+  );
+  assert.ok(
+    !quickOverlayContent.includes('<CompactOverlay') && !quickOverlayContent.includes('<ExpandedOverlay'),
+    'QuickOverlay must not mount separate compact/expanded layout components'
+  );
+});
+
+test('ADDENDUM v17 - F4: Canary OSD compiles OUT in production builds', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
+
+  assert.ok(
+    choreoContent.includes('if (!import.meta.env.DEV) return;'),
+    'flashCanaryBadge must compile out of production builds via import.meta.env.DEV check'
+  );
+});
+
+
 

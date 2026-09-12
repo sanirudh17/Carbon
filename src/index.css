@@ -448,6 +448,17 @@ html.wm-resizing * {
   transition: none !important;
 }
 
+html.wm-resizing {
+  --glass-base: transparent !important;
+  --glass-panel-bg: transparent !important;
+}
+
+html.wm-resizing body,
+html.wm-resizing .overlay,
+html.wm-resizing .overlay-preview {
+  background: transparent !important;
+}
+
 #root {
   width: 100%;
   height: 100%;
