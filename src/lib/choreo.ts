@@ -277,6 +277,39 @@ export interface LayoutTransitionController {
   notifySnapPresented: (gen: number) => void;
 }
 
+// ── Invariant I3: Mask Lifecycle Helpers ──
+
+function applyMask(el: HTMLElement | null, className: string, phase: string): void {
+  if (!el) return;
+  el.classList.add(className);
+  traceChoreo(`[MASK_LIFECYCLE] add class='${className}' phase='${phase}' at=${performance.now().toFixed(1)}ms`);
+}
+
+function removeMask(el: HTMLElement | null, className: string, phase: string): void {
+  if (!el) return;
+  el.classList.remove(className);
+  traceChoreo(`[MASK_LIFECYCLE] remove class='${className}' phase='${phase}' at=${performance.now().toFixed(1)}ms`);
+}
+
+export function assertMaskOff(phase: string): void {
+  if (typeof document === 'undefined') return;
+  const html = document.documentElement;
+  const content = document.getElementById('content');
+  const previewPane = document.querySelector('.overlay-preview');
+
+  const hasMask =
+    html.classList.contains('wm-resizing') ||
+    content?.classList.contains('kids-veil') ||
+    previewPane?.classList.contains('snap-veil');
+
+  if (hasMask && phase === 'idle') {
+    reportViolation('I3', `Mask class leaked outside Tab transition in phase='${phase}'`);
+    html.classList.remove('wm-resizing');
+    content?.classList.remove('kids-veil');
+    previewPane?.classList.remove('snap-veil', 'preview-out');
+  }
+}
+
 /**
  * Creates an invariant-enforced layout transition manager for the overlay preview.
  * Enforces:
@@ -363,6 +396,7 @@ export function createPreviewLayoutController(options: {
       rafId = null;
     }
     if (watchdogId) {
+      traceChoreo(`[WATCHDOG_FINALIZE] force-finalizing stuck state at=${performance.now().toFixed(1)}ms`);
       window.clearTimeout(watchdogId);
       watchdogId = null;
     }
@@ -371,11 +405,12 @@ export function createPreviewLayoutController(options: {
       sampleRafId = null;
     }
 
-    document.documentElement.classList.remove('wm-resizing');
+    removeMask(document.documentElement, 'wm-resizing', 'finalize');
     if (options.previewPaneRef.current) {
-      options.previewPaneRef.current.classList.remove('snap-veil', 'preview-out');
+      removeMask(options.previewPaneRef.current, 'snap-veil', 'finalize');
+      removeMask(options.previewPaneRef.current, 'preview-out', 'finalize');
     }
-    document.getElementById('content')?.classList.remove('kids-veil');
+    removeMask(document.getElementById('content'), 'kids-veil', 'finalize');
 
     const prevPhase = options.previewPhaseRef.current;
     if (typeof targetState === 'boolean') {
@@ -394,6 +429,7 @@ export function createPreviewLayoutController(options: {
     if (options.recordTransition) {
       options.recordTransition(prevPhase, 'idle', `finalize(${targetState})`);
     }
+    assertMaskOff('idle');
     assertLayoutRoot();
   };
 
@@ -423,6 +459,7 @@ export function createPreviewLayoutController(options: {
     if (watchdogId) window.clearTimeout(watchdogId);
     watchdogId = window.setTimeout(() => {
       reportViolation('I7', 'Preview transition watchdog triggered (>250ms, ack lost?)');
+      traceChoreo('[WATCHDOG_FINALIZE] watchdog triggered >250ms, executing flash-safe recovery');
       finalize(next);
     }, WATCHDOG_MS);
 
@@ -437,6 +474,7 @@ export function createPreviewLayoutController(options: {
     options.previewPhaseRef.current = 'out';
     options.setPreviewPhase('out');
     options.previewPaneRef.current?.classList.add('preview-out');
+    applyMask(options.previewPaneRef.current, 'preview-out', 'out');
     if (options.recordTransition) {
       options.recordTransition(prev, 'out', next ? 'expand-out' : 'collapse-out');
     }
@@ -448,6 +486,7 @@ export function createPreviewLayoutController(options: {
       // next frame while still veiled (I2: resize still happens only while
       // the veil holds).
       options.previewPaneRef.current?.classList.add('snap-veil');
+      applyMask(options.previewPaneRef.current, 'snap-veil', 'snap');
       options.previewOpenRef.current = next;
       options.setPreviewOpen(next);
       rafId = requestAnimationFrame(() => {
@@ -467,7 +506,6 @@ export function createPreviewLayoutController(options: {
       if (!sent) {
         beginContentIn(next, snapId);
       }
-      // Otherwise the 600ms watchdog finalizes if the ack is ever lost.
       });
     }, 60);
   };
@@ -486,20 +524,21 @@ export function createPreviewLayoutController(options: {
     }
 
     // Lift veil and preview-out — onto presented pixels (ack) or unchanged
-    // pixels (deduped resize), never onto an unpainted surface. The kids-veil
-    // hides preview children SYNCHRONOUSLY here (the #content fade swap lands
-    // a frame later via React) so no full-content pop frame can escape; it is
-    // released on the next frame and the children fade back via their rules.
+    // pixels (deduped resize), never onto an unpainted surface.
     options.previewPaneRef.current?.classList.remove('snap-veil', 'preview-out');
+    removeMask(options.previewPaneRef.current, 'snap-veil', 'in');
+    removeMask(options.previewPaneRef.current, 'preview-out', 'in');
     const contentEl = document.getElementById('content');
     contentEl?.classList.add('kids-veil');
+    applyMask(contentEl, 'kids-veil', 'in');
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
     rafId = requestAnimationFrame(() => {
       rafId = null;
-      document.getElementById('content')?.classList.remove('kids-veil');
+      contentEl?.classList.remove('kids-veil');
+      removeMask(document.getElementById('content'), 'kids-veil', 'in-commit');
     });
 
     options.previewPhaseRef.current = 'in';
@@ -509,7 +548,7 @@ export function createPreviewLayoutController(options: {
     }
 
     timerId = window.setTimeout(() => {
-      document.getElementById('content')?.classList.remove('kids-veil');
+      removeMask(document.getElementById('content'), 'kids-veil', 'idle');
       options.previewPhaseRef.current = 'idle';
       options.setPreviewPhase('idle');
       if (watchdogId) {
@@ -517,6 +556,7 @@ export function createPreviewLayoutController(options: {
         watchdogId = null;
       }
       timerId = null;
+      assertMaskOff('idle');
       assertLayoutRoot();
     }, 100);
   };
