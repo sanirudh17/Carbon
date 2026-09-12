@@ -2604,8 +2604,10 @@ section:last-child {
   overflow: hidden;
   opacity: 0;
   transform: translateX(6px);
-  transition: opacity 120ms cubic-bezier(0.16, 1, 0.3, 1),
-              transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+  /* No pane-level fade/slide: unveiling snaps the pane while the children
+     fade once via the `> *` rules below. A pane slide stacked on the child
+     fade read as muddy/janky expansion; a single content fade is smooth. */
+  transition: none;
 }
 
 .overlay-preview:not(.collapsed) {

@@ -137,7 +137,11 @@ let showEpoch = 0;
 
 export function executeWindowShow(
   windowName: 'overlay' | 'main' | 'settings',
-  onRevealed?: () => void
+  onRevealed?: () => void,
+  // Cloaked settle AFTER the 2-rAF gate, BEFORE unhide+uncloak: lets a heavy
+  // tree (library rows, async images) finish painting invisibly so the first
+  // uncloaked frame is complete. Overlay stays 0 (instant).
+  settleMs: number = 0
 ): () => void {
   const epoch = ++showEpoch;
   const html = document.documentElement;
@@ -157,7 +161,7 @@ export function executeWindowShow(
   let rafId: number | null = null;
 
   const wait = () => {
-    rafId = requestAnimationFrame(() => {
+    rafId = requestAnimationFrame(async () => {
       if (cancelled || epoch !== showEpoch) return;
       framesSinceShow += 1;
 
@@ -167,6 +171,10 @@ export function executeWindowShow(
       // I1: ONLY after (load complete AND data-painted="1" AND two rAFs)
       if (windowLoaded && isPainted && framesSinceShow >= 2) {
         assertLayoutRoot();
+        if (settleMs > 0) {
+          await new Promise<void>((r) => window.setTimeout(r, settleMs));
+          if (cancelled || epoch !== showEpoch) return;
+        }
 
         // Snap unhidden with NO transition while still cloaked (invisible),
         // BEFORE asking Rust to uncloak: the first composited frame is final
@@ -247,15 +255,12 @@ export function executeWindowHide(
     html.classList.remove('wm-hiding');
   };
 
-  // Cloak FIRST (overlay): the 90ms fade then plays invisibly behind the
-  // cloak instead of exposing the bare acrylic slab (close flash). The fade
+  // Cloak FIRST: the 90ms fade then plays invisibly behind the cloak
+  // instead of exposing the bare acrylic slab (close flash). The fade
   // timing and cancel semantics below are unchanged, so re-show races behave
   // exactly as before. NOTE: cancel during fade leaves the window cloaked;
   // the re-show path re-runs the paint gate, whose painted ack uncloaks.
-  const cloak =
-    windowName === 'overlay'
-      ? invoke('cloak_overlay').catch(() => {})
-      : Promise.resolve();
+  const cloak = invoke('cloak_window', { windowLabel: windowName }).catch(() => {});
   cloak.finally(() => {
     if (cancelled) return;
     html.classList.add('wm-hiding', 'wm-hidden');
@@ -418,13 +423,13 @@ export function createPreviewLayoutController(options: {
     // F2.3: layout-root count === 1 sampled every rAF during Tab toggles
     startLayoutRootSampling();
 
-    // Invariant I7: 400ms Watchdog timer (ack-loss fallback only — the veil
+    // Invariant I7: 600ms Watchdog timer (ack-loss fallback only — the veil
     // normally lifts on the native present-ack, not on this timer).
     if (watchdogId) window.clearTimeout(watchdogId);
     watchdogId = window.setTimeout(() => {
-      reportViolation('I7', 'Preview transition watchdog triggered (>400ms, ack lost?)');
+      reportViolation('I7', 'Preview transition watchdog triggered (>600ms, ack lost?)');
       finalize(next);
-    }, 400);
+    }, 600);
 
     // This snap's generation: only its own present-ack may unveil it.
     const snapId = ++snapGen;
@@ -443,11 +448,16 @@ export function createPreviewLayoutController(options: {
 
     // Step 1: Wait 60ms content-out so content layer reaches opacity 0
     timerId = window.setTimeout(() => {
-      // Step 2: Content layer opacity is 0 -> SYNCHRONOUS setSize in same task
+      // Step 2: Content layer opacity is 0. Commit the React layout first so
+      // Chromium lays out the target geometry, THEN resize natively on the
+      // next frame while still veiled (I2: resize still happens only while
+      // the veil holds).
       options.previewPaneRef.current?.classList.add('snap-veil');
       options.previewOpenRef.current = next;
       options.setPreviewOpen(next);
-      const sent = setWindowPreviewSize(next, snapId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        const sent = setWindowPreviewSize(next, snapId);
 
       options.previewPhaseRef.current = 'snap';
       options.setPreviewPhase('snap');
@@ -462,7 +472,8 @@ export function createPreviewLayoutController(options: {
       if (!sent) {
         beginContentIn(next, snapId);
       }
-      // Otherwise the 400ms watchdog finalizes if the ack is ever lost.
+      // Otherwise the 600ms watchdog finalizes if the ack is ever lost.
+      });
     }, 60);
   };
 

@@ -261,10 +261,11 @@ export function App() {
 
     window.__carbonRequestEnlargedHide = doHide;
 
-    // Show choreography: wait for load, data-painted="1", and two rAFs
+    // Show choreography: gate + 150ms cloaked settle for the heavy library
+    // tree (rows, async images) so the first uncloaked frame is complete.
     const unlistenOpened = listen('enlarged-opened', () => {
       if (hideHandle) hideHandle.cancel();
-      cancelShow = executeWindowShow('main');
+      cancelShow = executeWindowShow('main', undefined, 150);
     });
 
     // Hide choreography: ack generation and execute choreo hide
@@ -280,7 +281,7 @@ export function App() {
       .isVisible()
       .then((vis) => {
         if (vis) {
-          cancelShow = executeWindowShow('main');
+          cancelShow = executeWindowShow('main', undefined, 150);
         }
       })
       .catch(() => {});

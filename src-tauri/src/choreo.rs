@@ -98,7 +98,7 @@ pub fn set_overlay_preview(
     // a beat to relayout at the new size, force a synchronous present of the
     // resized raster, and only then tell the frontend to unveil. Runs on the
     // Tauri IPC thread, never the hotkey thread.
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    std::thread::sleep(std::time::Duration::from_millis(60));
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::HWND;
@@ -120,11 +120,11 @@ pub fn set_overlay_preview(
     Ok(())
 }
 
-/// Cloaks the overlay window immediately WITHOUT hiding it, so a hide fade
-/// plays invisibly instead of exposing the bare acrylic slab (close flash).
-/// Idempotent: re-cloaking an already-cloaked window is a no-op.
-pub fn cloak_overlay(app_handle: &AppHandle) -> Result<(), String> {
-    if let Some(win) = app_handle.get_webview_window("overlay") {
+/// Cloaks a window immediately WITHOUT hiding it, so a hide fade plays
+/// invisibly instead of exposing the bare acrylic slab (close flash).
+/// Unknown labels are a no-op Ok. Idempotent: re-cloaking is a no-op.
+pub fn cloak_window(app_handle: &AppHandle, window_label: String) -> Result<(), String> {
+    if let Some(win) = app_handle.get_webview_window(window_label.as_str()) {
         hotkey::set_window_cloaked(&win, true);
     }
     Ok(())

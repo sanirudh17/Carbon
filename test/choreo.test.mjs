@@ -175,8 +175,8 @@ test('ADDENDUM v15 - Invariant I7: 250ms watchdog and Canary alerts on violation
     'choreo.ts must have reportViolation function'
   );
   assert.ok(
-    content.includes('400'),
-    'choreo.ts must have 400ms watchdog timer (ack-loss fallback)'
+    content.includes('600'),
+    'choreo.ts must have 600ms watchdog timer (ack-loss fallback)'
   );
 });
 
@@ -276,20 +276,20 @@ test('FLASHFIX - Close: cloak-first hide so the fade plays invisibly', () => {
   const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
   const content = fs.readFileSync(choreoTsPath, 'utf-8');
   assert.ok(
-    content.includes("invoke('cloak_overlay')"),
-    'executeWindowHide must cloak the overlay before fading'
+    content.includes("invoke('cloak_window', { windowLabel: windowName })"),
+    'executeWindowHide must cloak the window before fading'
   );
   const choreoRsPath = path.join(SRC_TAURI_DIR, 'choreo.rs');
   const choreoRs = fs.readFileSync(choreoRsPath, 'utf-8');
   assert.ok(
-    choreoRs.includes('pub fn cloak_overlay'),
+    choreoRs.includes('pub fn cloak_window'),
     'choreo.rs must expose a cloak-only command'
   );
   const libRsPath = path.join(SRC_TAURI_DIR, 'lib.rs');
   const libRs = fs.readFileSync(libRsPath, 'utf-8');
   assert.ok(
-    libRs.includes('cloak_overlay,'),
-    'lib.rs must register the cloak_overlay command'
+    libRs.includes('cloak_window,'),
+    'lib.rs must register the cloak_window command'
   );
   // Cancel-hide must enter Showing first: the gate's painted ack only
   // uncloaks from Showing/Shown, and the window may already be cloaked.
@@ -315,7 +315,10 @@ test('FLASHFIX - Tab: veil lifts on native present-ack (gen-guarded), never on f
   const choreoRsPath = path.join(SRC_TAURI_DIR, 'choreo.rs');
   const choreoRs = fs.readFileSync(choreoRsPath, 'utf-8');
   assert.ok(choreoRs.includes('struct PreviewToggled'), 'ack payload must carry enabled+gen');
-  assert.ok(choreoRs.includes('thread::sleep'), 'resize must settle before presenting');
+  assert.ok(
+    choreoRs.includes('Duration::from_millis(60)'),
+    'resize must settle 60ms before presenting'
+  );
   assert.ok(choreoRs.includes('RedrawWindow'), 'resize must force a synchronous present pre-ack');
 
   const qoPath = path.join(SRC_DIR, 'components', 'QuickOverlay.tsx');
@@ -323,5 +326,41 @@ test('FLASHFIX - Tab: veil lifts on native present-ack (gen-guarded), never on f
   assert.ok(
     qo.includes('notifySnapPresented(e.payload.gen)'),
     'preview-toggled listener must complete the snap from the ack'
+  );
+});
+
+test('FLASHFIX2 - Main open: cloaked settle for the heavy tree', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+  assert.ok(content.includes('settleMs: number = 0'), 'executeWindowShow must accept a cloaked settle');
+  assert.ok(content.includes('await new Promise'), 'settle must wait invisibly before unhide');
+  const appPath = path.join(SRC_DIR, 'App.tsx');
+  const app = fs.readFileSync(appPath, 'utf-8');
+  assert.ok(
+    app.includes("executeWindowShow('main', undefined, 150)"),
+    'main open must settle 150ms cloaked for rows/images'
+  );
+});
+
+test('FLASHFIX2 - Tab expand: layout commits a frame before native resize', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const content = fs.readFileSync(choreoTsPath, 'utf-8');
+  const snapIdx = content.indexOf('options.setPreviewOpen(next);');
+  const rafIdx = content.indexOf('rafId = requestAnimationFrame(() => {', snapIdx);
+  const sizeIdx = content.indexOf('setWindowPreviewSize(next, snapId);');
+  assert.ok(snapIdx !== -1 && rafIdx > snapIdx, 'snap must set React state first');
+  assert.ok(sizeIdx > rafIdx, 'native resize must follow on the next frame');
+});
+
+test('FLASHFIX2 - Tab expand: single content fade, no pane-level double animation', () => {
+  const cssPath = path.join(SRC_DIR, 'index.css');
+  const css = fs.readFileSync(cssPath, 'utf-8');
+  const baseIdx = css.indexOf('.overlay-preview {');
+  assert.ok(baseIdx !== -1, 'pane base rule exists');
+  const baseBlock = css.slice(baseIdx, css.indexOf('}', css.indexOf('}', baseIdx) + 1) + 1);
+  assert.ok(baseBlock.includes('transition: none;'), 'pane base must not animate (children fade once)');
+  assert.ok(
+    css.includes('.overlay-preview:not(.collapsed) > *'),
+    'children keep their own fade-in rules'
   );
 });
