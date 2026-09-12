@@ -19,10 +19,11 @@ import {
 import { useSnippetFlow } from '../utils/useSnippetFlow';
 import { SnippetArgPrompt } from './SnippetArgPrompt';
 import {
-  executeWindowShow,
-  executeWindowHide,
-  createPreviewLayoutController,
-  type LayoutTransitionController,
+  setShow,
+  setMode,
+  SIZES,
+  runChoreoSelfTest,
+  type ChoreoMode,
 } from '../lib/choreo';
 import {
   SearchIcon,
@@ -216,57 +217,11 @@ export const QuickOverlay: React.FC = () => {
   });
   const previewOpenRef = useRef(previewOpen);
   previewOpenRef.current = previewOpen;
-  const targetPreviewOpenRef = useRef<boolean>(previewOpen);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const previewPaneRef = useRef<HTMLDivElement | null>(null);
 
-  // F3 Preview state machine: idle | out | snap | in
-  type PreviewPhase = 'idle' | 'out' | 'snap' | 'in';
-  const [previewPhase, setPreviewPhase] = useState<PreviewPhase>('idle');
-  const previewPhaseRef = useRef<PreviewPhase>('idle');
-  // F1 Single-Surface Guarantee & State Machine Transition Log
-  interface TransitionRecord {
-    time: number;
-    fromPhase: PreviewPhase;
-    toPhase: PreviewPhase;
-    previewOpen: boolean;
-    targetOpen: boolean;
-    trigger: string;
-  }
-  const transitionLogRef = useRef<TransitionRecord[]>([]);
-
-  const recordTransition = useCallback((fromPhase: PreviewPhase, toPhase: PreviewPhase, trigger: string) => {
-    if (!import.meta.env.DEV) return;
-    const log = transitionLogRef.current;
-    if (log.length >= 20) log.shift();
-    log.push({
-      time: Math.round(performance.now()),
-      fromPhase,
-      toPhase,
-      previewOpen: previewOpenRef.current,
-      targetOpen: targetPreviewOpenRef.current,
-      trigger,
-    });
-  }, []);
-
-  const previewLayoutRef = useRef<LayoutTransitionController | null>(null);
-  if (!previewLayoutRef.current) {
-    previewLayoutRef.current = createPreviewLayoutController({
-      shellRef,
-      previewPaneRef,
-      previewOpenRef,
-      targetPreviewOpenRef,
-      previewPhaseRef,
-      setPreviewOpen,
-      setPreviewPhase,
-      recordTransition,
-    });
-  }
-
-  // Finalize current phase (settle state to target)
-  const finalizeTransition = useCallback((targetState?: boolean) => {
-    previewLayoutRef.current?.finalize(targetState);
-  }, []);
+  // V19: single-shell choreography lives in src/lib/choreo.ts (setShow/setMode).
+  // Mode is shell.dataset.mode; React previewOpen state only drives rendering.
   const [showSnippets, setShowSnippets] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       if (window.__carbonSettings && typeof window.__carbonSettings.show_snippets === 'boolean') {
@@ -712,36 +667,14 @@ export const QuickOverlay: React.FC = () => {
     }
   }, []);
 
-  // ── Show/hide choreography (state machine: hidden|showing|shown|hiding) ──
-  // The overlay window is warm (hidden, never destroyed), so body-class state
-  // survives across shows. HIDE: fade #root out via body.is-hidden (70ms),
-  // then the native hide() runs on transitionend (80ms timeout fallback).
-  // SHOW: the window is shown while the mask is still on; two rAF ticks
-  // guarantee one presented painted frame before the mask lifts (100ms fade).
-  // Hide is idempotent: a re-press while fading does NOT cancel (the
-  // cancel path exists only so an actual show can abort an in-flight fade);
-  // the mask stays ON whenever the window is invisible, so a re-press or a
-  // stale timeout rAF can never remove it while hidden (no rebound reveal).
+  // ── V19 show/hide: all sequencing lives in src/lib/choreo.ts (setShow). ──
   const overlayPhaseRef = useRef<'hidden' | 'showing' | 'shown' | 'hiding'>('hidden');
-  const pendingHideRef = useRef<{ cancel: () => void } | null>(null);
-  // Bumped on every overlay-opened; each show's rAF chain only lifts the mask
-  // for its own epoch, so overlapping shows under hotkey spam can't fight.
-  const showEpochRef = useRef(0);
-  // Last time a hide fully completed (finish()). The open path compares it
-  // against now to detect cold opens after a long idle (see COLD_IDLE_MS).
-  const lastHideAtRef = useRef(performance.now());
 
-  const requestHide = (gen?: number | null) => {
-    // Tell Rust this generation is handled: fallback only fires if webview hangs
-    if (typeof gen === 'number') invoke('overlay_hide_ack', { gen }).catch(() => {});
+  const overlayShell = () => shellRef.current ?? document.body;
 
-    // Already fading out: keep current exit
-    if (pendingHideRef.current) return;
-
+  const requestHide = () => {
     overlayPhaseRef.current = 'hiding';
-    pendingHideRef.current = executeWindowHide('overlay', () => {
-      pendingHideRef.current = null;
-      lastHideAtRef.current = performance.now();
+    void setShow(overlayShell(), false).then(() => {
       overlayPhaseRef.current = 'hidden';
     });
   };
@@ -755,9 +688,6 @@ export const QuickOverlay: React.FC = () => {
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         document.documentElement.dataset.painted = '1';
-        if (previewOpenRef.current) {
-          document.documentElement.setAttribute('data-painted-expanded', '1');
-        }
       });
     });
 
@@ -832,24 +762,14 @@ export const QuickOverlay: React.FC = () => {
       }
     });
 
-    let windowLoaded = document.readyState === 'complete';
-    if (!windowLoaded) {
-      window.addEventListener('load', () => { windowLoaded = true; }, { once: true });
-    }
-
     const unlistenOpened = safeListen('overlay-opened', () => {
       logClient('Received overlay-opened event.');
-      showEpochRef.current += 1;
-      if (pendingHideRef.current) pendingHideRef.current.cancel();
       overlayPhaseRef.current = 'showing';
       invoke('overlay_phase_ack', { phase: 'showing' }).catch(() => {});
-      finalizeTransition(previewOpenRef.current);
 
-      executeWindowShow('overlay', () => {
+      void setShow(overlayShell(), true).then(() => {
         overlayPhaseRef.current = 'shown';
       });
-
-      lastHideAtRef.current = performance.now();
 
       setSearch('');
       setActionPanelOpen(false);
@@ -874,18 +794,14 @@ export const QuickOverlay: React.FC = () => {
 
     const unlistenCancelHide = safeListen('overlay-cancel-hide', () => {
       logClient('Received overlay-cancel-hide event.');
-      if (pendingHideRef.current) {
-        pendingHideRef.current.cancel();
-        pendingHideRef.current = null;
-      }
-      executeWindowShow('overlay', () => {
+      void setShow(overlayShell(), true).then(() => {
         overlayPhaseRef.current = 'shown';
       });
     });
 
-    const unlistenHideReq = safeListen<number>('overlay-hide-requested', (e) => {
-      logClient(`Received overlay-hide-requested (gen=${e.payload}).`);
-      requestHide(e.payload);
+    const unlistenHideReq = safeListen('overlay-hide-requested', () => {
+      logClient('Received overlay-hide-requested.');
+      requestHide();
     });
 
     const unlistenSettings = safeListen<AppSettings>('settings-updated', (e) => {
@@ -945,13 +861,20 @@ export const QuickOverlay: React.FC = () => {
       window.addEventListener('focus', onWindowFocus);
     }
 
-    const unlistenPreviewToggle = safeListen<boolean>('preview-toggled', (e) => {
-      setPreviewOpen(e.payload);
-    });
-
     const unlistenQueue = safeListen('paste-queue-updated', () => {
       fetchQueue();
     });
+
+    // STEP 2 self-test (dev-only): Ctrl+Alt+Shift+T runs 10 show/hide +
+    // 10 mode toggles with rAF sampling, prints CHOREO SELF-TEST PASS/FAIL.
+    const onSelfTestKey = (e: KeyboardEvent) => {
+      if (import.meta.env.DEV && e.ctrlKey && e.altKey && e.shiftKey && (e.key === 'T' || e.key === 't')) {
+        e.preventDefault();
+        const shell = shellRef.current;
+        if (shell) void runChoreoSelfTest(shell);
+      }
+    };
+    window.addEventListener('keydown', onSelfTestKey);
 
     return () => {
       delete window.__carbonSetData;
@@ -964,11 +887,11 @@ export const QuickOverlay: React.FC = () => {
       unlistenSettings.then((fn) => fn());
       unlistenCycle.then((fn) => fn());
       unlistenStatus.then((fn) => fn());
-      unlistenPreviewToggle.then((fn) => fn());
       unlistenQueue.then((fn) => fn());
       unlistenFocus?.();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('keydown', onSelfTestKey);
     };
   }, []);
 
@@ -1040,10 +963,18 @@ export const QuickOverlay: React.FC = () => {
     }
   };
 
-  // F1, F2 & F3 Preview Toggle via centralized Choreo module (Invariants I2, I5, I7, F2.2)
+  // V19 Tab toggle: mask + content-out at t0, invisible swap + sync resize
+  // at t1, 2 rAF raster, unmask + content-in at t3 (src/lib/choreo.ts).
   const togglePreview = useCallback(() => {
     const next = !previewOpenRef.current;
-    previewLayoutRef.current?.toggle(next);
+    const shell = shellRef.current;
+    if (!shell) return;
+    const mode: ChoreoMode = next ? 'expanded' : 'compact';
+    // Mask first (same task, pre-paint); React class swap lands invisible.
+    void setMode(shell, mode, SIZES[mode]);
+    setPreviewOpen(next);
+    // Persist choice for show-time sizing; V19 Rust performs NO resize here.
+    invoke('set_overlay_preview', { enabled: next }).catch(() => {});
   }, []);
 
   // The highlighted clip of the VISIBLE (possibly app-filtered) list — every
@@ -1576,13 +1507,7 @@ export const QuickOverlay: React.FC = () => {
       >
         <div
           id="content"
-          className={`overlay-content ${
-            previewPhase === 'out' || previewPhase === 'snap'
-              ? 'content-fading-out'
-              : previewPhase === 'in'
-              ? 'content-fading-in'
-              : ''
-          }`}
+          className="overlay-content"
         >
         {/* Top Search Bar — no tab switcher header: reopening restores the
             view you left (clips or snippets, preview open or closed). The
@@ -1830,8 +1755,7 @@ export const QuickOverlay: React.FC = () => {
               ))
             )}
           </div>
-          <div ref={previewPaneRef} className={`overlay-preview ${!previewOpen ? 'collapsed' : ''} ${previewPhase === 'out' ? 'preview-out' : ''} ${previewPhase === 'snap' ? 'snap-veil' : ''}`}>
-            {tab === 'snippets' ? (
+          <div ref={previewPaneRef} className={`overlay-preview ${!previewOpen ? 'collapsed' : ''}`}>            {tab === 'snippets' ? (
               snSelected ? (
                 <>
                   <div className="overlay-preview-head">

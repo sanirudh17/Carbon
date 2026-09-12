@@ -612,17 +612,18 @@ fn get_target_app_name() -> Option<String> {
     paste::get_target_app_name()
 }
 
-/// Toggles the Quick Overlay preview pane. Persists the choice (so it
-/// survives restarts) and resizes the overlay window to match, anchoring
-/// the window's center so it doesn't jump.
+/// Persists the Quick Overlay preview choice (so it survives restarts).
+/// V19: window sizing is owned by JS setMode (win.setSize); this command
+/// performs NO resize, show, hide, or cloak.
 #[tauri::command]
 fn set_overlay_preview(
     state: State<'_, AppState>,
-    app_handle: AppHandle,
-    window: WebviewWindow,
     enabled: bool,
 ) -> Result<(), String> {
-    choreo::set_overlay_preview(&state, &app_handle, &window, enabled)
+    let mut settings = state.settings.get();
+    settings.preview_enabled = enabled;
+    state.settings.update(settings.clone())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -650,37 +651,8 @@ fn overlay_phase_ack(phase: String) {
 }
 
 #[tauri::command]
-fn hide_overlay(app_handle: AppHandle) -> Result<(), String> {
-    choreo::hide_overlay(&app_handle)
-}
-
-/// Renderer confirms the overlay presented its first painted frame after
-/// show → lift the DWM cloak gate (white-flash fix). Safe to call when
-/// already hidden/uncloaked: the generation check makes it a no-op.
-#[tauri::command]
-fn overlay_painted(app_handle: AppHandle) {
-    choreo::note_window_painted(&app_handle, "overlay");
-}
-
-/// Renderer confirms the main window presented its first painted frame
-/// after show → lift the DWM cloak gate (white-flash fix).
-#[tauri::command]
-fn enlarged_painted(app_handle: AppHandle) {
-    choreo::note_window_painted(&app_handle, "main");
-}
-
-#[tauri::command]
 fn enlarged_hide_ack(gen: u64) {
     hotkey::note_enlarged_hide_ack(gen);
-}
-
-#[tauri::command]
-fn hide_enlarged(window: WebviewWindow) -> Result<(), String> {
-    let _ = window.eval("document.documentElement.classList.add('wm-hidden')");
-    paste::restore_target_window();
-    // Windows stay warm: always hide, never close (instant next open).
-    window.hide().map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 #[tauri::command]
@@ -1019,15 +991,8 @@ fn paste_snippet_text(
         window.label()
     ));
     // Windows stay warm: always hide, never close (instant next open).
-    if window.label() == "overlay" {
-        hotkey::hide_overlay_window(&app_handle);
-    } else {
-        let hide_res = window.hide();
-        paste::log_diag(&format!(
-            "[PASTE_SNIPPET] window.hide() returned {:?}",
-            hide_res
-        ));
-    }
+    // V19: all hides funnel through choreo (cloak first, flash-safe).
+    choreo::hide_window_now(&app_handle, &window);
     let res = paste::paste_text_into_target(&pre, post.as_deref())?;
     expansion::show_placement_pill(&app_handle, Some("text has been placed successfully"));
     Ok(res)
@@ -1247,10 +1212,12 @@ pub fn run() {
                     window.label()
                 ));
                 api.prevent_close();
-                if window.label() == "overlay" {
-                    hotkey::hide_overlay_window(&window.app_handle());
-                } else {
-                    window.hide().ok();
+                // V19: all hides funnel through choreo (cloak first, flash-safe).
+                {
+                    let app = window.app_handle();
+                    if let Some(w) = app.get_webview_window(window.label()) {
+                        choreo::hide_window_now(&app, &w);
+                    }
                 }
             }
             WindowEvent::Focused(focused) => {
@@ -1325,13 +1292,10 @@ pub fn run() {
             set_overlay_preview,
             set_overlay_default_tab,
             get_stats,
-            hide_overlay,
+            set_overlay_preview,
             overlay_hide_ack,
             overlay_phase_ack,
-            overlay_painted,
             enlarged_hide_ack,
-            enlarged_painted,
-            hide_enlarged,
             toggle_overlay,
             toggle_enlarged,
             toggle_pause_capture,
@@ -1365,11 +1329,8 @@ pub fn run() {
             set_window_material,
             clear_window_material,
             log_client_event,
-            choreo::choreo_set_overlay_preview,
-            choreo::choreo_hide_overlay,
-            choreo::choreo_hide_enlarged,
-            choreo::choreo_present_ack,
-            choreo::choreo_notify_painted,
+            choreo::choreo_ack_present,
+            choreo::choreo_hide_done,
             choreo::choreo_log_canary
         ])
         .run(tauri::generate_context!())

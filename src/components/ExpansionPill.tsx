@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { setShow } from '../lib/choreo';
 
 export const ExpansionPill: React.FC = () => {
   const [text, setText] = useState<string | null>(null);
@@ -9,11 +9,10 @@ export const ExpansionPill: React.FC = () => {
   const showPill = (msg?: string) => {
     if (timerRef.current) window.clearTimeout(timerRef.current);
     setText(msg || 'text has been placed successfully');
-    getCurrentWindow().show().catch(() => {});
+    void setShow(document.body, true);
     timerRef.current = window.setTimeout(async () => {
       try {
-        const win = getCurrentWindow();
-        await win.hide();
+        await setShow(document.body, false);
       } catch {}
       setText(null);
     }, 2000);
@@ -38,7 +37,7 @@ export const ExpansionPill: React.FC = () => {
       if (e.key === 'Escape' && timerRef.current) {
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
-        getCurrentWindow().hide().catch(() => {});
+        void setShow(document.body, false);
         setText(null);
       }
     };

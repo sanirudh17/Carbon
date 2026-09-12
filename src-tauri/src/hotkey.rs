@@ -23,9 +23,8 @@ static APP_HANDLE_HOLDER: Mutex<Option<AppHandle>> = Mutex::new(None);
 static RECORDING_TARGET: Mutex<Option<String>> = Mutex::new(None);
 /// Generation of webview-routed overlay hide requests (bumped per request and
 /// on every show) + the last generation the overlay webview acknowledged.
-/// The 250ms fallback only fires when the webview never acknowledged AND no
-/// newer request/show happened — so hotkey spam and quick re-shows never
-/// race the fallback, while a crashed renderer still gets a native hide.
+/// V19: hide runs only through the webview
+/// (setShow fade -> choreo_hide_done: cloak, then hide).
 static OVERLAY_HIDE_GEN: AtomicU64 = AtomicU64::new(0);
 static OVERLAY_HIDE_ACK: AtomicU64 = AtomicU64::new(0);
 
@@ -33,9 +32,8 @@ static OVERLAY_HIDE_ACK: AtomicU64 = AtomicU64::new(0);
 /// toggle logic, is_visible() checks and focus keep working) but DWM
 /// composites nothing for it — no white redirection/controller frame can
 /// reach the screen. Every show path cloaks FIRST, positions/shows/focuses
-/// while invisible, and uncloaks only after the renderer confirms paint
-/// (overlay_painted / enlarged_painted), with a timeout fallback so a dead
-/// renderer can never leave a window stuck invisible.
+/// while invisible, and uncloaks only via choreo_ack_present after the
+/// renderer confirms two presented frames (setShow gate).
 ///
 /// This replaces the old alpha-zero gate (WS_EX_LAYERED + LWA_ALPHA): toggling
 /// the layered flag rebuilds the acrylic composition surface, and that
@@ -56,7 +54,7 @@ pub fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
         }
     }
     // Single choke point for the logical-visibility flag: every cloak and
-    // every painted-ack/fallback uncloak flows through here, so
+    // every present-ack uncloak flows through here, so
     // is_overlay_visible() can never go stale. The flag tracks the OVERLAY
     // only — main-window (un)cloaks must not touch it, or every main show
     // would fake an "overlay open" and break the enlarged toggle.
@@ -78,7 +76,7 @@ pub fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
     }
 }
 
-/// Show generation per surface: a painted-ack or fallback uncloak only
+/// Show generation per surface: a present-ack uncloak only
 /// applies to the show that produced it — a quick hide/re-show can never be
 /// undone by a stale callback (no rebound reveal, no stuck cloak).
 static OVERLAY_SHOW_GEN: AtomicU64 = AtomicU64::new(0);
@@ -88,8 +86,7 @@ fn uncloak_overlay_if_current(app: &AppHandle, gen: u64) {
     if OVERLAY_SHOW_GEN.load(Ordering::SeqCst) != gen {
         return;
     }
-    // A stale uncloak (e.g. the show's fallback firing after a quick hide)
-    // must never revive the visibility flag on a hidden window.
+    // A stale uncloak must never revive the visibility flag on a hidden window.
     if get_overlay_phase() != OverlayPhase::Showing && get_overlay_phase() != OverlayPhase::Shown {
         return;
     }
@@ -602,8 +599,8 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     // Fast path: save target HWND while it is still foreground (must be before show)
     crate::paste::log_diag("[HOTKEY] Overlay opening. Calling save_target_window...");
     save_target_window(app_handle);
-    // Invalidate any pending webview-hide fallback: a show always wins over a
-    // stale hide request (the fade choreography lives in QuickOverlay.tsx).
+    // Invalidate any pending webview-hide request: a show always wins over a
+    // stale hide request (the fade choreography lives in src/lib/choreo.ts).
     // The new generation rides along in overlay-opened so the webview floors
     // any hide-request older than this show (out-of-order delivery under
     // hotkey spam can otherwise run a stale fade after the open).
@@ -815,26 +812,10 @@ pub fn note_enlarged_hide_ack(gen: u64) {
 }
 
 fn request_webview_enlarged_hide(app: &AppHandle) {
+    // V19: hide runs only through the webview
+    // (setShow fade -> choreo_hide_done: cloak, then hide). No bare yank.
     let gen = ENLARGED_HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = app.emit_to("main", "enlarged-hide-requested", gen);
-    let app2 = app.clone();
-    thread::spawn(move || {
-        thread::sleep(std::time::Duration::from_millis(150));
-        if ENLARGED_HIDE_GEN.load(Ordering::SeqCst) == gen {
-            if let Some(win) = app2.get_webview_window("main") {
-                if win.is_visible().unwrap_or(false) {
-                    set_window_cloaked(&win, true);
-                    crate::paste::log_diag(
-                        "[HOTKEY] hide fallback: cloaked (flash-safe)",
-                    );
-                    let _ = app2.emit("choreo-hide-fallback", "main");
-                    restore_target_window();
-                    let _ = win.eval("document.documentElement.classList.add('wm-hidden')");
-                    let _ = win.hide();
-                }
-            }
-        }
-    });
 }
 
 /// Records that the overlay webview acknowledged a hide-request generation.
@@ -842,35 +823,11 @@ pub fn note_overlay_hide_ack(gen: u64) {
     OVERLAY_HIDE_ACK.fetch_max(gen, Ordering::SeqCst);
 }
 
-/// Routes the hide through the overlay webview so its choreography can fade
-/// #root out BEFORE the native hide(). Re-entrant + idempotent: a re-press
-/// while fading keeps the fade (mask stays ON until the native hide); cancel
-/// only happens for an actual show. A 250ms fallback hides natively if the
-/// webview never acknowledges (crashed renderer), so the hotkey can never go
-/// dead. Blur/paste paths still hide natively+immediately. In every case the
-/// mask class is left ON while invisible; the show path clears it after two
-/// presented frames so no stale/composited-white frame is ever revealed.
+/// Routes the hide through the overlay webview (V19 setShow fade, then
+/// choreo_hide_done: cloak, then hide).
 fn request_webview_overlay_hide(app: &AppHandle) {
     let gen = OVERLAY_HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = app.emit_to("overlay", "overlay-hide-requested", gen);
-    let app2 = app.clone();
-    thread::spawn(move || {
-        thread::sleep(std::time::Duration::from_millis(150));
-        if OVERLAY_HIDE_GEN.load(Ordering::SeqCst) == gen
-            && get_overlay_phase() == OverlayPhase::Hiding
-        {
-            if let Some(win) = app2.get_webview_window("overlay") {
-                if win.is_visible().unwrap_or(false) {
-                    set_window_cloaked(&win, true);
-                    crate::paste::log_diag(
-                        "[HOTKEY] hide fallback: cloaked (flash-safe)",
-                    );
-                    let _ = app2.emit("choreo-hide-fallback", "overlay");
-                    hide_overlay_window(&app2);
-                }
-            }
-        }
-    });
 }
 
 /// Guard to prevent re-entrant calls to hide_overlay_window.

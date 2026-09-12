@@ -41,7 +41,7 @@ import {
   getTypeColor,
   ClipTileIcon,
 } from './Icons';
-import { executeWindowHide } from '../lib/choreo';
+import { setShow } from '../lib/choreo';
 
 declare global {
   interface Window {
@@ -198,19 +198,6 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
     setEditingContent(selectedItem?.text_content || '');
   }, [selectedItem?.id, selectedItem?.text_content]);
 
-  // F2 Cold gate for library preview: stamp data-painted-expanded after first expand commit + double rAF
-  useEffect(() => {
-    if (!selectedItem) return;
-    const html = document.documentElement;
-    if (html.getAttribute('data-painted-expanded') !== '1') {
-      let r1 = requestAnimationFrame(() => {
-        r1 = requestAnimationFrame(() => {
-          html.setAttribute('data-painted-expanded', '1');
-        });
-      });
-      return () => cancelAnimationFrame(r1);
-    }
-  }, [selectedItem]);
   // A newly selected clip gets fresh (unfocused) scroll state
   useEffect(() => {
     setImgFocused(false);
@@ -1235,7 +1222,7 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
       if (window.__carbonRequestEnlargedHide) {
         window.__carbonRequestEnlargedHide();
       } else {
-        executeWindowHide('main');
+        void setShow(document.getElementById('root') ?? document.body, false);
       }
       return;
     }
@@ -1468,7 +1455,7 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
       if (window.__carbonRequestEnlargedHide) {
         window.__carbonRequestEnlargedHide();
       } else {
-        executeWindowHide('main');
+        void setShow(document.getElementById('root') ?? document.body, false);
       }
       return;
     }

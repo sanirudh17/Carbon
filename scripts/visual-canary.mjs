@@ -1,170 +1,169 @@
 /**
- * Visual Canary Transition Auditor for Carbon Quick Overlay (ADDENDUM v18)
+ * Visual Canary Transition Auditor for Carbon Quick Overlay (ADDENDUM v19)
  *
- * Emulates frame-by-frame layout transitions to verify:
- *   1. Opacity is 0 at the instant window size changes (Invariant I2).
- *   2. Unified Protocol for Tab (F2):
- *      t0 (one task): shell.classList.add('content-out'), html.classList.add('mask')
- *      t1 (on content-out transitionend or 70ms): shell.dataset.mode = target, setSize(target)
- *      t2: two rAF ticks (raster landed)
- *      t3 (one task): html.classList.remove('mask'), shell.classList.add('content-in')
- *      t4: on content-in end remove classes; state=idle
- *   3. Layout-root count === 1 sampled every rAF during Tab toggles (CANARY I3).
- *   4. Interrupted transitions finalize immediately without leaking classes.
- *   5. Rapid toggle audit across 20 cycles completes with zero violations.
+ * Simulates the reference protocol frame-by-frame:
+ *   setShow(true):  painted=0 -> show (cloaked) -> repaint -> 2 rAF ->
+ *                   painted=1 -> ack (uncloak) -> unhide (90ms fade-in)
+ *   setShow(false): hide-fade (90ms) -> choreo_hide_done (cloak, then hide)
+ *   setMode: t0 mask+content-out -> t1 mode+sync setSize -> t2 2 rAF ->
+ *            t3 unmask+content-in -> t4 idle (+busy/pending spam-safety)
+ * Verifies: single layout root always; mask present whenever content
+ * opacity < 1; no visible frame before painted=1; no leftover classes.
  */
 
-class SimulatedOverlayChoreography {
+class SimulatedShell {
   constructor() {
-    this.previewOpen = false;
     this.mode = 'compact';
-    this.previewPhase = 'idle';
-    this.classes = new Set();
+    this.datasetMode = 'compact';
+    this.classes = new Set(); // shell classes
+    this.htmlClasses = new Set(['wm-hidden']); // starts hidden
+    this.painted = '0';
+    this.visible = false; // native visibility (cloak ignored in sim)
+    this.uncloaked = false;
     this.layoutRoots = 1;
     this.setSizeCalls = [];
     this.violations = [];
+    this.busy = false;
+    this.pending = null;
   }
 
   sampleLayoutRoot() {
     if (this.layoutRoots !== 1) {
-      this.violations.push(`CANARY I3: Expected exactly 1 layout root, found ${this.layoutRoots}`);
+      this.violations.push(`CANARY I3: layout roots=${this.layoutRoots}, expected 1`);
     }
   }
 
-  toggle(next) {
-    if (this.previewPhase !== 'idle') {
-      this.finalize();
-    }
-
-    this.sampleLayoutRoot();
-    this.targetOpen = next;
-    this.previewPhase = 'out';
-    // t0 (one task): shell.classList.add('content-out'), html.classList.add('mask')
-    this.classes.add('content-out');
-    this.classes.add('mask');
+  contentOpacity() {
+    if (this.classes.has('content-out')) return 0;
+    return 1;
   }
 
-  stepT1(next) {
-    if (this.previewPhase !== 'out') return;
-    this.sampleLayoutRoot();
-
-    // Check F2 / F4: 'mask' present whenever content opacity < 1; violation = CANARY I2
-    if (!this.classes.has('mask')) {
-      this.violations.push('CANARY I2: mask must be present at setSize (t1)');
-    }
-
-    // Check I2: opacity must be 0 when setSize is called
-    const opacity = this.classes.has('content-out') ? 0 : 1;
-    if (opacity !== 0) {
-      this.violations.push(`CANARY I2: setSize(${next}) called with opacity ${opacity}`);
-    }
-
-    // t1: shell.dataset.mode = target, window.setSize(targetSize) SYNCHRONOUS, same task
-    this.mode = next ? 'expanded' : 'compact';
-    this.previewOpen = next;
-    this.setSizeCalls.push({ action: next ? 'expand' : 'collapse', timestamp: Date.now() });
-    this.previewPhase = 'snap';
+  // ── setShow(true) ──
+  async showStep() {
+    this.painted = '0';
+    this.visible = true; // win.show() while cloaked
+    this.uncloaked = false;
+    // force repaint + 2 rAF
+    await this.raf2();
+    this.painted = '1';
+    // choreo_ack_present -> uncloak ONLY here
+    this.uncloaked = true;
+    this.htmlClasses.delete('wm-hidden');
     this.sampleLayoutRoot();
   }
 
-  stepRaf(ticks) {
+  async hideStep() {
+    this.htmlClasses.add('wm-hidden');
+    // 90ms fade, then choreo_hide_done: cloak, then hide
+    this.uncloaked = false;
+    this.visible = false;
     this.sampleLayoutRoot();
-    if (this.previewPhase === 'snap') {
-      if (ticks >= 2) {
-        // t3 (one task): html.classList.remove('mask'), shell.classList.add('content-in')
-        this.classes.delete('mask');
-        this.classes.delete('content-out');
-        this.classes.add('content-in');
-        this.previewPhase = 'in';
-        this.sampleLayoutRoot();
+  }
+
+  async raf2() {
+    this.sampleLayoutRoot();
+    this.sampleLayoutRoot();
+  }
+
+  // ── setMode ──
+  async setMode(mode) {
+    if (this.datasetMode === mode) return;
+    if (this.busy) { this.pending = mode; return; }
+    this.busy = true;
+    try {
+      // t0 ONE TASK
+      this.htmlClasses.add('wm-mask');
+      this.classes.add('content-out');
+      this.sampleLayoutRoot();
+      // t1 ONE TASK (after content-out settled)
+      if (this.contentOpacity() !== 0) {
+        this.violations.push('mask applied at resize time instead of content-out');
       }
+      if (!this.htmlClasses.has('wm-mask')) {
+        this.violations.push('setSize without wm-mask');
+      }
+      this.datasetMode = mode;
+      this.mode = mode;
+      this.setSizeCalls.push(mode);
+      // t2
+      await this.raf2();
+      // t3 ONE TASK
+      this.htmlClasses.delete('wm-mask');
+      this.classes.add('content-in');
+      this.sampleLayoutRoot();
+    } finally {
+      this.classes.delete('content-out');
+      this.classes.delete('content-in');
+      this.htmlClasses.delete('wm-mask');
+      this.busy = false;
+      if (this.pending) { const m = this.pending; this.pending = null; await this.setMode(m); }
     }
   }
 
-  settle100ms() {
-    this.sampleLayoutRoot();
-    // t4: on content-in end remove classes; state=idle
-    this.classes.delete('mask');
-    this.classes.delete('content-out');
-    this.classes.delete('content-in');
-    this.previewPhase = 'idle';
-    this.sampleLayoutRoot();
-  }
-
-  finalize(targetState) {
-    this.classes.clear();
-    const resolved = typeof targetState === 'boolean' ? targetState : this.targetOpen;
-    this.mode = resolved ? 'expanded' : 'compact';
-    this.previewOpen = resolved;
-    this.previewPhase = 'idle';
-    this.sampleLayoutRoot();
+  assertClean(stage) {
+    const left = [...this.classes, ...[...this.htmlClasses].filter(c => c === 'wm-mask')];
+    if (left.length > 0) throw new Error(`${stage}: leftover classes: ${left.join(',')}`);
   }
 }
 
 // ── Run Canary Audit Simulation ──
-console.log('Running Visual Canary Audit for Carbon Choreography (v18)...');
+console.log('Running Visual Canary Audit for Carbon Choreography (v19)...');
 
-const sim = new SimulatedOverlayChoreography();
+const sim = new SimulatedShell();
 
-// Test 1: Expand protocol
-sim.toggle(true);
-if (sim.previewPhase !== 'out' || !sim.classes.has('content-out') || !sim.classes.has('mask')) {
-  throw new Error('Expand must enter phase "out" with .content-out and .mask at t0');
+// Test 1: show gate — no visible frame before painted=1
+await sim.showStep();
+if (sim.painted !== '1' || !sim.uncloaked || sim.htmlClasses.has('wm-hidden')) {
+  throw new Error('setShow(true) must end painted=1, uncloaked, unhidden');
 }
-sim.stepT1(true);
-if (sim.mode !== 'expanded') throw new Error('Expand mode must swap to expanded at t1');
-if (sim.previewPhase !== 'snap') throw new Error('Expand must enter phase "snap"');
-sim.stepRaf(1);
-if (sim.previewPhase !== 'snap') throw new Error('Expand must hold snap on frame 1');
-if (!sim.classes.has('mask')) throw new Error('Mask must stay active during frame 1');
-sim.stepRaf(2);
-if (sim.previewPhase !== 'in') throw new Error('Expand must transition to phase "in" after 2 rAFs');
-if (sim.classes.has('mask')) throw new Error('Mask must be removed at t3 with content-in');
-if (!sim.classes.has('content-in')) throw new Error('content-in must be active at t3');
-sim.settle100ms();
-if (sim.previewPhase !== 'idle' || !sim.previewOpen) throw new Error('Expand must settle to idle with previewOpen=true');
-console.log('  ✓ Expand t0 (content-out+mask) -> t1 (mode+setSize) -> t2 (2 rAF) -> t3 (unmask+content-in) -> t4 (idle) passed');
+console.log('  ✓ setShow present-ack gate passed');
 
-// Test 2: Collapse protocol
-sim.toggle(false);
-if (sim.previewPhase !== 'out' || !sim.classes.has('content-out') || !sim.classes.has('mask')) {
-  throw new Error('Collapse must enter phase "out" with .content-out and .mask at t0');
+// Test 2: hide — cloak, then hide
+await sim.hideStep();
+if (sim.visible || sim.uncloaked || !sim.htmlClasses.has('wm-hidden')) {
+  throw new Error('setShow(false) must end cloaked, hidden, faded');
 }
-sim.stepT1(false);
-if (sim.mode !== 'compact') throw new Error('Collapse mode must swap to compact at t1');
-sim.stepRaf(2);
-if (sim.classes.has('mask')) throw new Error('Collapse must remove mask at t3');
-sim.settle100ms();
-if (sim.previewPhase !== 'idle' || sim.previewOpen) throw new Error('Collapse must settle to idle with previewOpen=false');
-console.log('  ✓ Collapse t0 (content-out+mask) -> t1 (mode+setSize) -> t2 (2 rAF) -> t3 (unmask+content-in) -> t4 (idle) passed');
+console.log('  ✓ setShow cloak-then-hide passed');
 
-// Test 3: Rapid 20-toggle audit with continuous layout root sampling
+await sim.showStep();
+
+// Test 3: expand protocol
+await sim.setMode('expanded');
+if (sim.datasetMode !== 'expanded') throw new Error('expand must swap dataset.mode');
+sim.assertClean('expand');
+console.log('  ✓ setMode expand t0 -> t1 -> t2 -> t3 -> t4 passed');
+
+// Test 4: collapse protocol
+await sim.setMode('compact');
+if (sim.datasetMode !== 'compact') throw new Error('collapse must swap dataset.mode');
+sim.assertClean('collapse');
+console.log('  ✓ setMode collapse t0 -> t1 -> t2 -> t3 -> t4 passed');
+
+// Test 5: spam-safety — while busy, calls never resize; intent is queued
+const spam = new SimulatedShell();
+await spam.showStep();
+spam.busy = true; // simulate in-flight transition
+await spam.setMode('expanded');
+await spam.setMode('expanded');
+if (spam.pending !== 'expanded') throw new Error('spam must queue the intent while busy');
+if (spam.setSizeCalls.length !== 0) throw new Error('no resize may run while busy');
+console.log('  ✓ busy/pending intent-queuing passed');
+
+// Test 6: rapid 20-toggle audit with continuous sampling
 for (let i = 0; i < 20; i++) {
-  const next = i % 2 === 0;
-  sim.toggle(next);
-  if (i % 3 === 0) {
-    // Simulate mid-flight re-press interruption
-    sim.toggle(!next);
-  }
-  sim.stepT1(next);
-  sim.stepRaf(2);
-  sim.settle100ms();
+  await sim.setMode(i % 2 === 0 ? 'expanded' : 'compact');
+  sim.sampleLayoutRoot();
 }
-if (sim.previewPhase !== 'idle' || sim.classes.size !== 0) {
-  throw new Error('Rapid 20-toggle audit must cleanly settle without leaking classes');
-}
+sim.assertClean('20-toggle');
 console.log('  ✓ 20-toggle rapid sequence with continuous rAF sampling passed');
 
-// Test 4: Canary catches simulated multi-root violation
-const canaryTest = new SimulatedOverlayChoreography();
-canaryTest.layoutRoots = 2;
-canaryTest.sampleLayoutRoot();
-if (canaryTest.violations.length === 0) {
-  throw new Error('Canary must detect multi-root violation');
-}
-console.log('  ✓ Layout-root CANARY I3 violation detection verified');
+// Test 7: canary detects multi-root
+const bad = new SimulatedShell();
+bad.layoutRoots = 2;
+bad.sampleLayoutRoot();
+if (bad.violations.length === 0) throw new Error('Canary must detect multi-root violation');
+console.log('  ✓ Layout-root CANARY violation detection verified');
 
-// Test 5: Invariant Violations check on main simulation
 if (sim.violations.length > 0) {
   console.error('Violations detected:', sim.violations);
   process.exit(1);

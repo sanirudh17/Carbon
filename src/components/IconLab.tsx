@@ -145,7 +145,7 @@ export interface ShootoutItem {
 }
 
 export const IconLab: React.FC<{ onClose: () => void }> = ({ onClose }) => {
-  const [size, setSize] = useState<'all' | '16' | '20' | '24'>('20');
+  const [size, setIconSize] = useState<'all' | '16' | '20' | '24'>('20');
   const [showTile, setShowTile] = useState(true);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
@@ -682,7 +682,7 @@ export const IconLab: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             {(['16', '20', '24', 'all'] as const).map((s) => (
               <button
                 key={s}
-                onClick={() => setSize(s)}
+                onClick={() => setIconSize(s)}
                 style={{
                   padding: '6px 10px',
                   border: 'none',

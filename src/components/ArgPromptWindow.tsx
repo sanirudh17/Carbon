@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
+import { setShow } from '../lib/choreo';
 
 interface ArgSpec {
   id?: number;
@@ -32,7 +33,7 @@ export const ArgPromptWindow: React.FC = () => {
     currentIdRef.current = s.id ?? null;
     setSpec(s);
     setValue(s.resolvedDefault ?? s.defaultValue ?? '');
-    getCurrentWindow().show().catch((e) => logClient(`show failed: ${e}`));
+    void setShow(document.body, true);
     getCurrentWindow().setFocus().catch((e) => logClient(`setFocus failed: ${e}`));
     setTimeout(() => {
       inputRef.current?.focus();
@@ -75,7 +76,7 @@ export const ArgPromptWindow: React.FC = () => {
         logClient(`get pending after submit failed: ${e}`);
       }
       try {
-        await getCurrentWindow().hide();
+        await setShow(document.body, false);
         logClient('window hide ok');
       } catch (e) {
         logClient(`hide failed: ${e}`);

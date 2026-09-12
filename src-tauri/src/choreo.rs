@@ -1,159 +1,48 @@
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, WebviewWindow};
 
-use crate::hotkey::{self, calculate_overlay_position};
-use crate::paste;
-use crate::vibrancy;
-use crate::AppState;
+use crate::hotkey;
 
-/// ADDENDUM v15: Rust Choreography Shim
-/// Consolidates all native window show/hide/resize/paint-gate handshakes for
-/// overlay, library (enlarged), and settings windows.
-/// Enforces invariants on the native side:
-///   I1: Cloaked until frontend confirms paint (note_overlay_painted / note_enlarged_painted).
-///   I2: Window size changes atomically without animating native composition surface.
+/// ADDENDUM v19: Rust Choreography Shim (reference implementation).
+/// Two commands own ALL cloak/show/hide. Nothing else touches
+/// cloak/show/hide:
+///   choreo_ack_present -> DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, FALSE)
+///   choreo_hide_done   -> DWMWA_CLOAK TRUE, then window.hide()
+///   hotkey show path   -> window.show() while cloaked (never uncloak here)
 
-/// Resizes the Quick Overlay window between compact (680x440) and expanded (1020x560) preview.
-/// Persists the setting and re-centers the window so it does not drift.
-pub fn set_overlay_preview(
-    state: &State<'_, AppState>,
-    app_handle: &AppHandle,
-    window: &WebviewWindow,
-    enabled: bool,
-) -> Result<(), String> {
-    let mut settings = state.settings.get();
-    settings.preview_enabled = enabled;
-    state.settings.update(settings.clone())?;
+/// Frontend confirmed two presented frames after show: uncloak ONLY here.
+#[tauri::command]
+pub fn choreo_ack_present(window: WebviewWindow) -> Result<(), String> {
+    hotkey::set_window_cloaked(&window, false);
+    crate::paste::log_diag(&format!(
+        "[CHOREO] ack_present: uncloaked '{}' after verified present.",
+        window.label()
+    ));
+    Ok(())
+}
 
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let (w_log, h_log) = if enabled { (1020, 560) } else { (680, 440) };
-    let (w_phys, h_phys) = (
-        (w_log as f64 * scale).round() as u32,
-        (h_log as f64 * scale).round() as u32,
-    );
-    let pos_x: i32;
-    let pos_y: i32;
-    if let (Ok(old_pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) {
-        pos_x = old_pos.x + old_size.width as i32 / 2 - w_phys as i32 / 2;
-        pos_y = old_pos.y + old_size.height as i32 / 2 - h_phys as i32 / 2;
+/// Frontend finished its 90ms fade-out: cloak first (flash-safe), then hide.
+#[tauri::command]
+pub fn choreo_hide_done(app_handle: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    hide_window_now(&app_handle, &window);
+    Ok(())
+}
+
+/// Shared Rust-internal hide path: cloak first (flash-safe), then hide.
+/// Used by choreo_hide_done AND all native hide sites (paste flows,
+/// CloseRequested) so no bare uncloaked hide() exists anywhere.
+pub fn hide_window_now(app_handle: &AppHandle, window: &WebviewWindow) {
+    if window.label() == "overlay" {
+        hotkey::hide_overlay_window(app_handle);
     } else {
-        let (cx, cy) = paste::get_cursor_position();
-        let (pos_x_l, pos_y_l) = calculate_overlay_position(cx, cy, w_log, h_log, scale);
-        pos_x = pos_x_l;
-        pos_y = pos_y_l;
-    }
-
-    // Instant centered snap behind renderer mask:
-    let mat = vibrancy::WindowMaterial::from_str(&settings.window_material);
-    vibrancy::set_window_default_background(window, mat, &settings.theme);
-    crate::webview_bg::set_webview_transparent_background(window.as_ref());
-
-    #[cfg(windows)]
-    {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
-        if let Ok(hwnd) = window.hwnd() {
-            unsafe {
-                let _ = SetWindowPos(
-                    HWND(hwnd.0 as *mut _),
-                    None,
-                    pos_x,
-                    pos_y,
-                    w_phys as i32,
-                    h_phys as i32,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                );
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        window
-            .set_size(tauri::Size::Physical(tauri::PhysicalSize {
-                width: w_phys,
-                height: h_phys,
-            }))
-            .map_err(|e| e.to_string())?;
-
-        window
-            .set_position(tauri::Position::Physical(tauri::PhysicalPosition {
-                x: pos_x,
-                y: pos_y,
-            }))
-            .map_err(|e| e.to_string())?;
-    }
-
-    let _ = app_handle.emit("preview-toggled", enabled);
-    Ok(())
-}
-
-/// Natively hides the overlay window.
-pub fn hide_overlay(app_handle: &AppHandle) -> Result<(), String> {
-    if hotkey::get_overlay_phase() == hotkey::OverlayPhase::Showing {
-        crate::paste::log_diag("[HIDE_OVERLAY] Skipped stale hide: re-show already won the race.");
-        return Ok(());
-    }
-    hotkey::hide_overlay_window(app_handle);
-    Ok(())
-}
-
-/// Natively hides the enlarged (main) window.
-pub fn hide_enlarged(app_handle: &AppHandle) -> Result<(), String> {
-    if let Some(win) = app_handle.get_webview_window("main") {
-        hotkey::set_window_cloaked(&win, true);
-        paste::restore_target_window();
-        let _ = win.eval("document.documentElement.setAttribute('data-painted', '0'); document.documentElement.classList.add('wm-hidden');");
-        let _ = win.hide();
-    }
-    Ok(())
-}
-
-/// Confirms the frontend paint gate opened and rendered the first valid frame.
-/// Uncloaks the window in DWM.
-pub fn note_window_painted(app_handle: &AppHandle, window_label: &str) {
-    match window_label {
-        "overlay" => hotkey::note_overlay_painted(app_handle),
-        "main" | "enlarged" => hotkey::note_enlarged_painted(app_handle),
-        _ => {}
+        hotkey::set_window_cloaked(window, true);
+        crate::paste::restore_target_window();
+        let _ = window.hide();
     }
 }
 
-// ── Tauri Commands ──
+/// Log-only invariant diagnostics (no visual OSD anywhere).
 
-#[tauri::command]
-pub fn choreo_set_overlay_preview(
-    state: State<'_, AppState>,
-    app_handle: AppHandle,
-    window: WebviewWindow,
-    enabled: bool,
-) -> Result<(), String> {
-    set_overlay_preview(&state, &app_handle, &window, enabled)
-}
-
-#[tauri::command]
-pub fn choreo_hide_overlay(app_handle: AppHandle) -> Result<(), String> {
-    hide_overlay(&app_handle)
-}
-
-#[tauri::command]
-pub fn choreo_hide_enlarged(app_handle: AppHandle) -> Result<(), String> {
-    hide_enlarged(&app_handle)
-}
-
-#[tauri::command]
-pub fn choreo_present_ack(
-    app_handle: AppHandle,
-    window_label: String,
-    token: u64,
-) -> Result<(), String> {
-    hotkey::note_present_ack(&app_handle, &window_label, token);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn choreo_notify_painted(app_handle: AppHandle, window_label: String) {
-    note_window_painted(&app_handle, &window_label);
-}
-
+/// Log-only invariant diagnostics (no visual OSD anywhere).
 #[tauri::command]
 pub fn choreo_log_canary(invariant: String, detail: String) {
     let line = format!("CANARY {}: {}", invariant, detail);
@@ -163,8 +52,6 @@ pub fn choreo_log_canary(invariant: String, detail: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn test_choreo_preview_dimensions() {
         let (w_compact, h_compact) = (680, 440);

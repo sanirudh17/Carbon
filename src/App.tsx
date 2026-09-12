@@ -14,7 +14,7 @@ import { check } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import type { Update } from '@tauri-apps/plugin-updater';
 import type { AppSettings } from './types';
-import { initPaintGate, executeWindowShow, executeWindowHide } from './lib/choreo';
+import { setShow } from './lib/choreo';
 
 declare global {
   interface Window {
@@ -72,10 +72,15 @@ export function App() {
     };
   }, []);
 
-  // v9 F2 & v15 I1: hidden warm windows may only reveal after React has committed a
-  // paintable tree. Initialized via choreo module paint gate.
+  // V19: setShow manages data-painted per show. Stamp it once on mount so a
+  // cold first reveal never races mount.
   useEffect(() => {
-    return initPaintGate();
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => {
+        document.documentElement.dataset.painted = '1';
+      });
+    });
+    return () => cancelAnimationFrame(raf);
   }, []);
 
   const applySettingsData = (settings: Partial<AppSettings>) => {
@@ -251,43 +256,35 @@ export function App() {
   useEffect(() => {
     if (windowLabel !== 'main') return;
 
-    let cancelShow: (() => void) | null = null;
-    let hideHandle: { cancel: () => void } | null = null;
+    const mainShell = () => document.getElementById('root') ?? document.body;
 
     const doHide = () => {
-      if (cancelShow) cancelShow();
-      hideHandle = executeWindowHide('main');
+      void setShow(mainShell(), false);
     };
 
     window.__carbonRequestEnlargedHide = doHide;
 
-    // Show choreography: wait for load, data-painted="1", and two rAFs
+    // V19 show/hide: sequencing lives in src/lib/choreo.ts (setShow).
     const unlistenOpened = listen('enlarged-opened', () => {
-      if (hideHandle) hideHandle.cancel();
-      cancelShow = executeWindowShow('main');
+      void setShow(mainShell(), true);
     });
 
-    // Hide choreography: ack generation and execute choreo hide
-    const unlistenHideReq = listen<number>('enlarged-hide-requested', (e) => {
-      if (typeof e.payload === 'number') {
-        invoke('enlarged_hide_ack', { gen: e.payload }).catch(() => {});
-      }
+    const unlistenHideReq = listen('enlarged-hide-requested', () => {
       doHide();
     });
 
-    // If initial mount and window is visible, run paint gate
+    // If initial mount and window is visible, run the show gate.
     getCurrentWindow()
       .isVisible()
       .then((vis) => {
         if (vis) {
-          cancelShow = executeWindowShow('main');
+          void setShow(mainShell(), true);
         }
       })
       .catch(() => {});
 
     return () => {
       window.__carbonRequestEnlargedHide = undefined;
-      if (cancelShow) cancelShow();
       unlistenOpened.then((fn) => fn());
       unlistenHideReq.then((fn) => fn());
     };
