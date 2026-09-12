@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, Listener, Manager, State, WebviewWindow, WindowEvent,
 };
 
 pub struct AppState {
@@ -1174,6 +1174,31 @@ pub fn run() {
                 let handle = app_handle.clone();
                 std::thread::spawn(move || {
                     hotkey::prewarm_windows(&handle);
+                });
+            }
+
+            // Genuine first-present prewarm (ported from final-visual-polish):
+            // cloaked windows are excluded from DWM composition, so the cloak
+            // prewarm alone never presents a real first frame — the first
+            // uncloaked show then flashes white. Once the UI reports mounted,
+            // present each hidden window once off-screen (uncloaked) and
+            // re-cloak, so every later show composites a warm surface.
+            {
+                let handle = app_handle.clone();
+                app.listen("carbon-ui-ready", move |_| {
+                    static DONE: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        // Small buffer so the first layout/paint has settled.
+                        std::thread::sleep(std::time::Duration::from_millis(350));
+                        vibrancy::prewarm_first_paint(&handle);
+                        hotkey::recloak_window(&handle, "overlay");
+                        hotkey::recloak_window(&handle, "main");
+                    });
                 });
             }
 

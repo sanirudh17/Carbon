@@ -133,10 +133,15 @@ pub fn note_enlarged_painted(app: &AppHandle) {
 
 pub static OVERLAY_CLOAKED: AtomicBool = AtomicBool::new(true);
 
-/// Epoch-milliseconds of the last overlay cloak, used to suppress the
-/// webview-keydown + global-shortcut double-fire reopen (see
-/// handle_overlay_hotkey). 0 = never hidden this run.
+/// Epoch-milliseconds of the last overlay cloak, used for diagnostics around
+/// the toggle path (see handle_overlay_hotkey). 0 = never hidden this run.
 pub static LAST_HIDE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Epoch-milliseconds of the last ACCEPTED overlay toggle. Presses arriving
+/// <25ms after it are switch-chatter/doubled-delivery bursts, never
+/// deliberate same-key re-taps — eating those keeps every deliberate press
+/// toggling exactly once, in arrival order, no matter how fast the user taps.
+pub static LAST_TOGGLE_MS: AtomicU64 = AtomicU64::new(0);
 
 fn epoch_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -153,6 +158,16 @@ fn epoch_ms() -> u64 {
 
 pub fn is_overlay_visible() -> bool {
     !OVERLAY_CLOAKED.load(Ordering::SeqCst)
+}
+
+/// Re-cloak a window after an uncloaked off-screen present: show/hide cycles
+/// (e.g. the first-paint prewarm) can clear the DWM cloak flag on some
+/// drivers, which would leave a warm window one uncloaked show away from a
+/// white flash.
+pub fn recloak_window(app: &AppHandle, label: &str) {
+    if let Some(win) = app.get_webview_window(label) {
+        set_window_cloaked(&win, true);
+    }
 }
 
 pub fn set_recording_target(target: Option<String>) {
@@ -470,6 +485,15 @@ pub fn get_overlay_phase() -> OverlayPhase {
 
 pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     crate::paste::log_diag("[HOTKEY] handle_overlay_hotkey triggered.");
+    // Toggle floor (sub-25ms presses are chatter/doubled deliveries, never
+    // deliberate re-taps) — checked FIRST so bursts can't stack expensive
+    // show/hide work on the shortcut thread and eat later taps.
+    let now_ms = epoch_ms();
+    if now_ms.saturating_sub(LAST_TOGGLE_MS.load(Ordering::SeqCst)) < 25 {
+        crate::paste::log_diag("[HOTKEY] Toggle-floor ignored (sub-25ms burst).");
+        return;
+    }
+    LAST_TOGGLE_MS.store(now_ms, Ordering::SeqCst);
     let overlay_win = match ensure_overlay_window(app_handle) {
         Some(w) => w,
         None => {
@@ -489,11 +513,20 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     ));
 
     // Re-show during hide cancels hide (no hide/show churn)! (F2)
+    // Sub-25ms duplicates never reach here (toggle floor above), so any
+    // press arriving mid-hide is a deliberate re-tap: cancel instantly and
+    // re-show, so mashing the hotkey never drops a tap.
     if phase == OverlayPhase::Hiding {
         crate::paste::log_diag("[HOTKEY] Re-show during hide: cancelling hide and revealing.");
         set_overlay_phase(OverlayPhase::Showing);
-        OVERLAY_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
-        let _ = app_handle.emit_to("overlay", "overlay-cancel-hide", ());
+        // Carry the current hide generation in the cancel event so the webview
+        // can floor stale hide-requests: under hotkey spam the cancel and an
+        // older hide-requested can arrive out of order, and running the stale
+        // fade after the cancel hides the just re-shown overlay (a "missed"
+        // show tap). Bump first so the floor also covers this cancel's own
+        // request generation.
+        let cancel_gen = OVERLAY_HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = app_handle.emit_to("overlay", "overlay-cancel-hide", cancel_gen);
         let _ = overlay_win.set_focus();
         return;
     }
@@ -508,34 +541,12 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
         return;
     }
 
-    // Re-open guard for the double-fire race: while the overlay has focus and
-    // the user presses Ctrl+Shift+Z to dismiss it, BOTH the webview's own
-    // keydown handler (requestHide -> hide_overlay) AND the registered global
-    // shortcut fire for the SAME keystroke. Whichever lands second sees the
-    // cloak flag already reset and would RE-OPEN the overlay the user just
-    // closed — which manifests as "I press the shortcut to remove it and
-    // nothing happens".
-    // REVERT NOTE (missed-tap fix): this was 300ms, which demonstrably ate
-    // deliberate re-taps ("Open suppressed (150-267ms after hide)" in the dev
-    // log). Same-keystroke pairs interleave within ~tens of ms, so 120ms keeps
-    // the race covered while letting normal multi-presses through. To revert:
-    // change 120 back to 300 below. To disable the guard entirely, make the
-    // condition `false` (same-keystroke double-fires will reopen the overlay).
-    let since_hide = {
-        let last = LAST_HIDE_MS.load(Ordering::SeqCst);
-        if last > 0 {
-            epoch_ms() - last
-        } else {
-            u64::max_value()
-        }
-    };
-    if since_hide < 120 {
-        crate::paste::log_diag(&format!(
-            "[HOTKEY] Open suppressed ({}ms after hide) — double-fire guard.",
-            since_hide
-        ));
-        return;
-    }
+    // No post-hide time guard: the 25ms toggle floor at entry owns burst
+    // suppression uniformly instead of punishing deliberate taps. A fixed
+    // "since_hide < N" window cannot tell a delayed duplicate from a fast
+    // re-tap — at 120ms it ate every other press for 90-210ms tap cadences
+    // ("half the clicks don't register"). Every deliberate press now toggles.
+    // LAST_HIDE_MS is still recorded for diagnostics.
 
     // Normalized behavior: the overlay never opens on top of an already-open
     // main window (that "overlay pops inside the main app" confusion). If the
@@ -559,7 +570,10 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     save_target_window(app_handle);
     // Invalidate any pending webview-hide fallback: a show always wins over a
     // stale hide request (the fade choreography lives in QuickOverlay.tsx).
-    OVERLAY_HIDE_GEN.fetch_add(1, Ordering::SeqCst);
+    // The new generation rides along in overlay-opened so the webview floors
+    // any hide-request older than this show (out-of-order delivery under
+    // hotkey spam can otherwise run a stale fade after the open).
+    let show_hide_gen = OVERLAY_HIDE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     // Capture selected text while target is still focused. UIA is instant; clipboard
     // fallback (Ctrl+C + 120ms) is rare and only runs when UIA has no selection.
     crate::paste::capture_selection_snapshot();
@@ -601,13 +615,15 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     // Flash-free reveal, combining both branches' guarantees:
     //  - Cloak FIRST (fresh generation) so DWM composites nothing for this
     //    window; the cloak lifts only after the renderer confirms paint
-    //    (overlay_painted) or the fallback below fires.
+    //    (overlay_painted).
     //  - Atomically position/show while cloaked, never re-issuing a size that
     //    prewarm already applied (SWP_NOSIZE): re-sizing reallocates the
     //    DirectComposition surface and the next present comes out white.
-    //  - Force a synchronous present of the warm frame (RedrawWindow) while
-    //    still cloaked, so the first uncloaked compositor cycle shows real
-    //    content. The transparent controller background guarantees even a
+    //  - No synchronous present here: RedrawWindow(RDW_UPDATENOW) blocks the
+    //    shortcut thread on a cross-process paint round-trip (slow first
+    //    open, queued/dropped taps under spam). The cloak + paint-gate ack
+    //    already guarantee the first uncloaked frame is real content.
+    //  - The transparent controller background guarantees even a
     //    not-yet-painted region composites transparent — never white.
     let _overlay_gen = OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     set_window_cloaked(&overlay_win, true);
@@ -619,10 +635,6 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
             use windows::Win32::UI::WindowsAndMessaging::{
                 SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE,
                 SWP_SHOWWINDOW,
-            };
-            use windows::Win32::Graphics::Gdi::{
-                RedrawWindow, RDW_INVALIDATE, RDW_UPDATENOW, RDW_ALLCHILDREN,
-                RDW_FRAME,
             };
             let size_flag = match cur_size {
                 Some(s) => {
@@ -643,13 +655,6 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
                 phys_h as i32,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW | size_flag,
             );
-            // Synchronous present of the warm frame while still cloaked.
-            let _ = RedrawWindow(
-                native,
-                None,
-                None,
-                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME,
-            );
         }
     }
     // Supported show path: guarantees the WebView2 controller is marked
@@ -667,7 +672,7 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     // Emit opened immediately so frontend can render skeleton instantly.
     // If a prewarm snapshot exists, push it *with* the open so the first
     // frame already has data — zero skeleton time like Pico's instant open.
-    let _ = app_handle.emit("overlay-opened", ());
+    let _ = app_handle.emit("overlay-opened", show_hide_gen);
     let cached_opt = {
         let mut cache = OVERLAY_PREWARM_CACHE.lock().unwrap();
         if cache.is_none() {

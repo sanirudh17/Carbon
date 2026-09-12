@@ -1224,8 +1224,12 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
   }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent | KeyboardEvent) => {
-    // Global hotkey toggles (Ctrl+Alt+X hides enlarged, Ctrl+Shift+Z switches to overlay)
-    if (matchesHotkeyCombo(e, hotkeys.enlarged || 'Ctrl+Alt+X')) {
+    // Global hotkey toggles: single-path routing — the OS global shortcut
+    // owns every toggle so each physical press toggles exactly once even
+    // under ultra-fast mashing (webview + hook both firing per press caused
+    // ordering inversions that ate taps). Only suppress browser defaults.
+    // !e.repeat: holding the combo must not auto-repeat toggles into a storm.
+    if (!e.repeat && matchesHotkeyCombo(e, hotkeys.enlarged || 'Ctrl+Alt+X')) {
       e.preventDefault();
       e.stopPropagation();
       if (window.__carbonRequestEnlargedHide) {
@@ -1235,10 +1239,9 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
       }
       return;
     }
-    if (matchesHotkeyCombo(e, hotkeys.overlay || 'Ctrl+Shift+Z')) {
+    if (!e.repeat && matchesHotkeyCombo(e, hotkeys.overlay || 'Ctrl+Shift+Z')) {
       e.preventDefault();
       e.stopPropagation();
-      invoke('toggle_overlay').catch(console.error);
       return;
     }
 
