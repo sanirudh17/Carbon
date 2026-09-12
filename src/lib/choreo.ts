@@ -3,20 +3,19 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
 /**
- * ADDENDUM v15: Choreography as a single invariant-enforced module (merge-proof).
+ * ADDENDUM v18: Single-shell Tab swap + present-ack show + log-only canary
  *
  * Consolidates ALL window show/hide/resize/fade for overlay, library, settings.
  * Enforces Invariants I1 through I7:
  *   I1: Window becomes visible ONLY after (load complete AND data-painted="1" AND two rAFs).
  *       No time-based show fallback, ever (timeouts only warn in DEV).
  *   I2: Window size may change ONLY while content layer opacity == 0 (content-out complete),
- *       and setSize is SYNCHRONOUS in the same task as the opacity-0 commit.
+ *       'mask' present whenever content opacity < 1, and setSize is SYNCHRONOUS in same task.
  *   I3: Exactly one layout root mounted at all times (no snapshot/ghost layers).
  *   I4: Fade target per mode: Glass -> html element; Solid -> #root.
- *   I5: Cold gate (data-painted-<layout>) applies ONLY to the FIRST-EVER expand of a layout.
- *       Collapse is NEVER gated (raster is warm).
+ *   I5: Cold gate applies ONLY to the FIRST-EVER expand of a layout.
  *   I6: Text/label changes swap INSTANTLY: no opacity/transform transitions on text nodes.
- *   I7: Watchdog 250ms force-finalizes stuck states; dev OSD canary flashes red corner.
+ *   I7: Watchdog 250ms force-finalizes stuck states; log-only canary (silence is proof).
  */
 
 export type InvariantId = 'I1' | 'I2' | 'I3' | 'I4' | 'I5' | 'I6' | 'I7';
@@ -30,17 +29,18 @@ export interface InvariantViolation {
 const violations: InvariantViolation[] = [];
 
 /**
- * Reports an invariant violation. Logs console.error and triggers dev OSD canary badge.
+ * Reports an invariant violation. Emits console.error("CANARY I<n>", detail) + Rust log line.
+ * F0: Nothing visual ever renders for diagnostics.
  */
 export function reportViolation(id: InvariantId, message: string): void {
   const v: InvariantViolation = { id, message, timestamp: performance.now() };
   violations.push(v);
   if (violations.length > 100) violations.shift();
 
-  console.error(`[CHOREO INVARIANT VIOLATION ${id}] ${message}`);
+  console.error(`CANARY ${id}`, message);
 
-  if (typeof document !== 'undefined') {
-    flashCanaryBadge(id);
+  if (typeof window !== 'undefined') {
+    invoke('choreo_log_canary', { invariant: id, detail: message }).catch(() => {});
   }
 }
 
@@ -61,56 +61,21 @@ function getWindowLabel(): string {
   }
 }
 
-function flashCanaryBadge(id: InvariantId): void {
-  // F4.1: Canary OSD compiles OUT of prod builds (stays in dev only)
-  if (!import.meta.env.DEV) return;
-  try {
-    let canary = document.getElementById('carbon-choreo-canary');
-    if (!canary) {
-      canary = document.createElement('div');
-      canary.id = 'carbon-choreo-canary';
-      canary.setAttribute('data-testid', 'choreo-canary');
-      canary.style.cssText = `
-        position: fixed;
-        top: 0;
-        right: 0;
-        width: 14px;
-        height: 14px;
-        background: #ff0044;
-        z-index: 2147483647;
-        pointer-events: none;
-        border-bottom-left-radius: 4px;
-        box-shadow: 0 0 8px rgba(255, 0, 68, 0.9);
-        transition: opacity 200ms linear;
-      `;
-      document.body?.appendChild(canary);
-    }
-    canary.setAttribute('data-last-violation', id);
-    canary.style.opacity = '1';
-    canary.style.display = 'block';
-
-    window.setTimeout(() => {
-      if (canary) canary.style.opacity = '0';
-    }, 2000);
-  } catch {}
-}
-
 if (typeof window !== 'undefined') {
   listen<string>('choreo-hide-fallback', (e) => {
-    console.warn(`[CHOREO CANARY] hide fallback triggered for ${e.payload} (cloaked flash-safe)`);
-    flashCanaryBadge('I1');
+    console.warn(`[choreo] hide fallback triggered for ${e.payload} (cloaked flash-safe)`);
   }).catch(() => {});
 
-  // F1.2 Show sequence: win.show() WHILE CLOAKED -> Rust sends "choreo:present-check"
-  // -> JS forces a repaint (toggle a transform on #root), waits TWO rAFs, replies ack(token=N)
+  // F3 Show sequence: win.show() WHILE CLOAKED -> Rust sends "choreo:present-check"
+  // -> JS forces a repaint (void root.offsetWidth; toggle transform), waits TWO rAFs, replies ack(token=N)
   listen<number>('choreo:present-check', (e) => {
     const token = e.payload;
 
-    // 1. Force a repaint: toggle transform on #root
+    // 1. Force a repaint: toggle transform on #root and force reflow
     const root = document.getElementById('root');
     if (root) {
       root.style.transform = root.style.transform === 'translateZ(0.01px)' ? 'translateZ(0px)' : 'translateZ(0.01px)';
-      void root.offsetHeight;
+      void root.offsetWidth;
     }
 
     // 2. Wait TWO rAFs, reply ack(token=N) with monotonically increasing token
@@ -126,15 +91,14 @@ if (typeof window !== 'undefined') {
   }).catch(() => {});
 }
 
-// ── Invariant I3: Single Layout Root ──
+// ── Invariant I3: Single Layout Root (F1: Exactly one shell forever) ──
 
 export function assertLayoutRoot(): boolean {
   if (typeof document === 'undefined') return true;
   const roots = document.querySelectorAll(
-    '[data-carbon-layout-root], [data-carbon-layout-layer="overlay"]'
+    '.shell[data-mode], [data-carbon-layout-root]'
   );
   if (roots.length !== 1) {
-    // F3.2: Canary upgrade (dev-only): on I3 violation, console.error the mounted root selectors so the offending component is named
     const rootDetails = Array.from(roots).map((el, i) => {
       const tag = el.tagName.toLowerCase();
       const id = el.id ? `#${el.id}` : '';
@@ -142,7 +106,6 @@ export function assertLayoutRoot(): boolean {
       return `[${i}] <${tag}${id}${cls}>`;
     }).join(', ');
     const msg = `Expected exactly 1 live layout root mounted, found ${roots.length}: ${rootDetails || '(none)'}`;
-    console.error(`[CHOREO INVARIANT VIOLATION I3] ${msg}`);
     reportViolation('I3', msg);
     return false;
   }
@@ -314,6 +277,7 @@ export interface LayoutTransitionController {
  *   F2.2: Collapse: content-out (60ms) -> SYNCHRONOUS setSize(compact) -> two rAF -> content-in (100ms).
  */
 export function createPreviewLayoutController(options: {
+  shellRef?: React.RefObject<HTMLDivElement | null>;
   previewPaneRef: React.RefObject<HTMLDivElement | null>;
   previewOpenRef: React.MutableRefObject<boolean>;
   targetPreviewOpenRef: React.MutableRefObject<boolean>;
@@ -326,12 +290,25 @@ export function createPreviewLayoutController(options: {
   let rafId: number | null = null;
   let watchdogId: number | null = null;
   let sampleRafId: number | null = null;
+  let transitionEndCleanup: (() => void) | null = null;
   let lastSentSize: boolean | null = null;
+
+  const getShell = (): HTMLElement | null => {
+    return options.shellRef?.current || (typeof document !== 'undefined' ? document.querySelector('.shell') : null);
+  };
 
   const startLayoutRootSampling = () => {
     if (sampleRafId) cancelAnimationFrame(sampleRafId);
     const sample = () => {
       assertLayoutRoot();
+      // Runtime assertion: 'mask' present whenever content opacity < 1 during protocol; violation = CANARY I2
+      const phase = options.previewPhaseRef.current;
+      if (phase === 'out' || phase === 'snap') {
+        const html = document.documentElement;
+        if (!html.classList.contains('mask') && !html.classList.contains('wm-resizing')) {
+          reportViolation('I2', "'mask' present whenever content opacity < 1 during protocol");
+        }
+      }
       if (options.previewPhaseRef.current !== 'idle') {
         sampleRafId = requestAnimationFrame(sample);
       } else {
@@ -346,22 +323,10 @@ export function createPreviewLayoutController(options: {
     if (lastSentSize === expanded) return;
     lastSentSize = expanded;
 
-    // Verify Invariant I2: content layer opacity must be 0
-    const pane = options.previewPaneRef.current;
-    if (pane) {
-      const style = window.getComputedStyle(pane);
-      const isVeiled =
-        pane.classList.contains('snap-veil') ||
-        pane.classList.contains('preview-out') ||
-        document.documentElement.classList.contains('wm-resizing') ||
-        options.previewPhaseRef.current === 'out' ||
-        options.previewPhaseRef.current === 'snap';
-      if (!isVeiled && style.opacity !== '0' && parseFloat(style.opacity) > 0.05) {
-        reportViolation(
-          'I2',
-          `Window size change called while content layer opacity is not 0 (opacity=${style.opacity})`
-        );
-      }
+    // Runtime assertion: 'mask' present whenever content opacity < 1 during protocol; violation = CANARY I2
+    const html = document.documentElement;
+    if (!html.classList.contains('mask') && !html.classList.contains('wm-resizing')) {
+      reportViolation('I2', "'mask' present whenever content opacity < 1 during protocol");
     }
 
     // Call Rust native resize via choreo shim
@@ -385,23 +350,28 @@ export function createPreviewLayoutController(options: {
       cancelAnimationFrame(sampleRafId);
       sampleRafId = null;
     }
+    if (transitionEndCleanup) {
+      transitionEndCleanup();
+      transitionEndCleanup = null;
+    }
 
-    document.documentElement.classList.remove('wm-resizing');
+    const html = document.documentElement;
+    const shell = getShell();
+    html.classList.remove('mask', 'wm-resizing');
+    shell?.classList.remove('content-out', 'content-in');
     if (options.previewPaneRef.current) {
       options.previewPaneRef.current.classList.remove('snap-veil', 'preview-out');
     }
 
     const prevPhase = options.previewPhaseRef.current;
     const resolvedTarget = typeof targetState === 'boolean' ? targetState : options.targetPreviewOpenRef.current;
+    const targetMode = resolvedTarget ? 'expanded' : 'compact';
+    if (shell) shell.dataset.mode = targetMode;
     options.previewOpenRef.current = resolvedTarget;
     options.targetPreviewOpenRef.current = resolvedTarget;
     options.setPreviewOpen(resolvedTarget);
     if (resolvedTarget !== lastSentSize) {
-      if (resolvedTarget) {
-        setWindowPreviewSize(true);
-      } else {
-        setWindowPreviewSize(false);
-      }
+      setWindowPreviewSize(resolvedTarget);
     }
 
     options.previewPhaseRef.current = 'idle';
@@ -426,6 +396,10 @@ export function createPreviewLayoutController(options: {
       if (watchdogId) {
         window.clearTimeout(watchdogId);
         watchdogId = null;
+      }
+      if (transitionEndCleanup) {
+        transitionEndCleanup();
+        transitionEndCleanup = null;
       }
     }
 
@@ -452,24 +426,50 @@ export function createPreviewLayoutController(options: {
     }, 250);
 
     const html = document.documentElement;
+    const shell = getShell();
 
     // F2 Protocol:
-    // t0: Add .wm-resizing (--glass-base: transparent) + begin content-out (60ms)
+    // t0 (one task): shell.classList.add('content-out'), html.classList.add('mask')
+    html.classList.add('mask');
     html.classList.add('wm-resizing');
+    shell?.classList.add('content-out');
+    options.previewPaneRef.current?.classList.add('preview-out');
     const prev = options.previewPhaseRef.current;
     options.previewPhaseRef.current = 'out';
     options.setPreviewPhase('out');
-    options.previewPaneRef.current?.classList.add('preview-out');
     if (options.recordTransition) {
       options.recordTransition(prev, 'out', next ? 'expand-out' : 'collapse-out');
     }
 
-    // Step 1: Wait 60ms content-out so content layer reaches opacity 0
-    timerId = window.setTimeout(() => {
-      // Step 2 / t1: SYNCHRONOUS setSize in same task as opacity-0 commit at 60ms
+    let t1Triggered = false;
+
+    // t1 (on content-out transitionend or 60ms fallback):
+    const commitT1 = () => {
+      if (t1Triggered) return;
+      t1Triggered = true;
+      if (transitionEndCleanup) {
+        transitionEndCleanup();
+        transitionEndCleanup = null;
+      }
+      if (timerId) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+
+      // F4 Runtime assertion: 'mask' present whenever content opacity < 1 during protocol; violation = CANARY I2
+      if (!html.classList.contains('mask') && !html.classList.contains('wm-resizing')) {
+        reportViolation('I2', "'mask' present whenever content opacity < 1 during protocol");
+      }
+
+      // shell.dataset.mode = target (layout swaps INVISIBLE)
+      const targetMode = next ? 'expanded' : 'compact';
+      if (shell) shell.dataset.mode = targetMode;
       options.previewPaneRef.current?.classList.add('snap-veil');
       options.previewOpenRef.current = next;
       options.setPreviewOpen(next);
+
+      // window.setSize(targetSize) - SYNCHRONOUS, same task
+      setWindowPreviewSize(next);
       if (next) {
         setWindowPreviewSize(true);
       } else {
@@ -482,7 +482,7 @@ export function createPreviewLayoutController(options: {
         options.recordTransition('out', 'snap', next ? 'expand-snap' : 'collapse-snap');
       }
 
-      // Step 3: Two rAFs
+      // t2: two requestAnimationFrame ticks (new-size raster landed)
       let snapTicks = 0;
       const waitSnapTicks = () => {
         rafId = requestAnimationFrame(() => {
@@ -493,9 +493,12 @@ export function createPreviewLayoutController(options: {
           }
 
           const startContentIn = () => {
-            // t2: Two rAFs -> remove .wm-resizing together with content-in start (100ms)
+            // t3 (one task): html.classList.remove('mask'); shell.classList.add('content-in')
+            html.classList.remove('mask');
             html.classList.remove('wm-resizing');
+            shell?.classList.remove('content-out');
             options.previewPaneRef.current?.classList.remove('snap-veil', 'preview-out');
+            shell?.classList.add('content-in');
 
             // Step 4: Content-in (100ms, translateX settle)
             options.previewPhaseRef.current = 'in';
@@ -504,20 +507,48 @@ export function createPreviewLayoutController(options: {
               options.recordTransition('snap', 'in', next ? 'expand-in' : 'collapse-in');
             }
 
-            timerId = window.setTimeout(() => {
+            let t4Triggered = false;
+            let inTransitionEndCleanup: (() => void) | null = null;
+
+            const commitT4 = () => {
+              if (t4Triggered) return;
+              t4Triggered = true;
+              if (inTransitionEndCleanup) {
+                inTransitionEndCleanup();
+                inTransitionEndCleanup = null;
+              }
+              if (timerId) {
+                window.clearTimeout(timerId);
+                timerId = null;
+              }
+
+              // t4: on content-in end remove classes; state=idle
+              shell?.classList.remove('content-in');
               options.previewPhaseRef.current = 'idle';
               options.setPreviewPhase('idle');
               if (watchdogId) {
                 window.clearTimeout(watchdogId);
                 watchdogId = null;
               }
-              timerId = null;
               assertLayoutRoot();
+            };
+
+            const onInTransitionEnd = (evt: TransitionEvent) => {
+              if (evt.target === shell && evt.propertyName === 'opacity') {
+                commitT4();
+              }
+            };
+            shell?.addEventListener('transitionend', onInTransitionEnd);
+            inTransitionEndCleanup = () => {
+              shell?.removeEventListener('transitionend', onInTransitionEnd);
+            };
+
+            timerId = window.setTimeout(() => {
+              commitT4();
             }, 100);
           };
 
           // Invariant I5 & F2.2: Cold gate applies ONLY to first-ever expand.
-          // Same mask window (.wm-resizing) holds until cold raster is painted.
           const isColdExpand = next && html.getAttribute('data-painted-expanded') !== '1';
           if (isColdExpand) {
             html.setAttribute('data-painted-expanded', '1');
@@ -530,6 +561,21 @@ export function createPreviewLayoutController(options: {
         });
       };
       waitSnapTicks();
+    };
+
+    const onOutTransitionEnd = (evt: TransitionEvent) => {
+      if (evt.target === shell && evt.propertyName === 'opacity') {
+        commitT1();
+      }
+    };
+    shell?.addEventListener('transitionend', onOutTransitionEnd);
+    transitionEndCleanup = () => {
+      shell?.removeEventListener('transitionend', onOutTransitionEnd);
+    };
+
+    // 60ms content-out timeout for t1
+    timerId = window.setTimeout(() => {
+      commitT1();
     }, 60);
   };
 

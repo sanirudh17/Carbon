@@ -162,13 +162,14 @@ test('ADDENDUM v15 - Invariant I6: Footer hints, keys and labels swap instantly 
   );
 });
 
-test('ADDENDUM v15 - Invariant I7: 250ms watchdog and Canary alerts on violation', () => {
+test('ADDENDUM v15/v18 - Invariant I7: 250ms watchdog and log-only Canary alerts on violation', () => {
   const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
   const content = fs.readFileSync(choreoTsPath, 'utf-8');
 
+  // F0: OSD dot is completely deleted
   assert.ok(
-    content.includes('carbon-choreo-canary'),
-    'choreo.ts must create/flash carbon-choreo-canary badge on violation'
+    !content.includes('carbon-choreo-canary'),
+    'choreo.ts must NOT create or contain carbon-choreo-canary badge'
   );
   assert.ok(
     content.includes('reportViolation'),
@@ -334,40 +335,192 @@ test('ADDENDUM v17 - F2: Full-protocol mask (.wm-resizing from t0 to t2)', () =>
   );
 });
 
-test('ADDENDUM v17 - F3: Single live layout root and Canary diagnostics', () => {
+test('ADDENDUM v18 - F0: Canary demotion (OSD dot completely deleted, log-only violation emission)', () => {
   const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
   const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
 
-  // assertLayoutRoot logs offending selectors
+  // 1. Zero visual OSD element
   assert.ok(
-    choreoContent.includes('rootDetails') && choreoContent.includes('[CHOREO INVARIANT VIOLATION I3]'),
-    'assertLayoutRoot must report detailed selectors of mounted roots'
+    !choreoContent.includes('carbon-choreo-canary'),
+    'choreo.ts must NOT contain any carbon-choreo-canary element'
+  );
+  assert.ok(
+    !choreoContent.includes('flashCanaryBadge'),
+    'choreo.ts must NOT have flashCanaryBadge'
   );
 
-  // Static check: QuickOverlay renders exactly one layout layer
+  // 2. console.error("CANARY I<n>", detail)
+  assert.ok(
+    choreoContent.includes('console.error(`CANARY ${id}`'),
+    'choreo.ts must emit console.error("CANARY I<n>", detail)'
+  );
+
+  // 3. Rust log line "CANARY I<n>"
+  assert.ok(
+    choreoContent.includes("invoke('choreo_log_canary'"),
+    'choreo.ts must invoke choreo_log_canary'
+  );
+
+  const choreoRsPath = path.join(SRC_TAURI_DIR, 'choreo.rs');
+  const choreoRsContent = fs.readFileSync(choreoRsPath, 'utf-8');
+  assert.ok(
+    choreoRsContent.includes('pub fn choreo_log_canary'),
+    'choreo.rs must define choreo_log_canary'
+  );
+  assert.ok(
+    choreoRsContent.includes('CANARY {}: {}'),
+    'choreo.rs must format log line as CANARY <invariant>: <detail>'
+  );
+
+  const libRsPath = path.join(SRC_TAURI_DIR, 'lib.rs');
+  const libRsContent = fs.readFileSync(libRsPath, 'utf-8');
+  assert.ok(
+    libRsContent.includes('choreo::choreo_log_canary'),
+    'lib.rs must register choreo_log_canary'
+  );
+});
+
+test('ADDENDUM v18 - F1: Exact Layer Structure (One shell forever)', () => {
   const quickOverlayPath = path.join(SRC_DIR, 'components', 'QuickOverlay.tsx');
-  const quickOverlayContent = fs.readFileSync(quickOverlayPath, 'utf-8');
-  const occurrences = (quickOverlayContent.match(/data-carbon-layout-layer="overlay"/g) || []).length;
-  assert.equal(
-    occurrences,
-    1,
-    'QuickOverlay must render exactly one data-carbon-layout-layer="overlay"'
+  const content = fs.readFileSync(quickOverlayPath, 'utf-8');
+
+  // Exactly one shell element with data-mode and data-carbon-layout-root
+  assert.ok(
+    content.includes('shell overlay'),
+    'QuickOverlay must render shell overlay root'
   );
   assert.ok(
-    !quickOverlayContent.includes('<CompactOverlay') && !quickOverlayContent.includes('<ExpandedOverlay'),
-    'QuickOverlay must not mount separate compact/expanded layout components'
+    content.includes('data-mode={previewOpen ? \'expanded\' : \'compact\'}'),
+    'QuickOverlay must set data-mode attribute on shell'
+  );
+  assert.ok(
+    content.includes('data-carbon-layout-root'),
+    'QuickOverlay must mark shell with data-carbon-layout-root'
+  );
+
+  // Forbidden artifacts
+  assert.ok(
+    !content.includes('<CompactOverlay') && !content.includes('<ExpandedOverlay'),
+    'QuickOverlay must not have second layout component'
+  );
+  assert.ok(
+    !content.includes('data-carbon-layout-layer="overlay"'),
+    'QuickOverlay must have exactly one layout root (no separate layout layer div)'
+  );
+
+  // choreo.ts inspects .shell[data-mode]
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
+  assert.ok(
+    choreoContent.includes('.shell[data-mode]'),
+    'assertLayoutRoot must query .shell[data-mode]'
   );
 });
 
-test('ADDENDUM v17 - F4: Canary OSD compiles OUT in production builds', () => {
+test('ADDENDUM v18 - F2: Tab Protocol (Exact order, same-task rules)', () => {
   const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
   const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
 
+  // t0: shell.classList.add('content-out') & html.classList.add('mask')
   assert.ok(
-    choreoContent.includes('if (!import.meta.env.DEV) return;'),
-    'flashCanaryBadge must compile out of production builds via import.meta.env.DEV check'
+    choreoContent.includes("html.classList.add('mask'"),
+    't0 must add mask class to html'
+  );
+  assert.ok(
+    choreoContent.includes("shell?.classList.add('content-out')"),
+    't0 must add content-out class to shell'
+  );
+
+  // t1: shell.dataset.mode = target & window.setSize(targetSize) SYNCHRONOUS
+  assert.ok(
+    choreoContent.includes('shell.dataset.mode = targetMode;'),
+    't1 must set shell.dataset.mode = targetMode'
+  );
+  assert.ok(
+    choreoContent.includes('setWindowPreviewSize(next);'),
+    't1 must synchronously call setWindowPreviewSize'
+  );
+
+  // t2: two rAF ticks
+  assert.ok(
+    choreoContent.includes('snapTicks < 2'),
+    't2 must wait two requestAnimationFrame ticks'
+  );
+
+  // t3: html.classList.remove('mask') & shell.classList.add('content-in')
+  assert.ok(
+    choreoContent.includes("html.classList.remove('mask'"),
+    't3 must remove mask class from html'
+  );
+  assert.ok(
+    choreoContent.includes("shell?.classList.add('content-in')"),
+    't3 must add content-in class to shell'
+  );
+
+  // t4: on content-in end remove classes; state=idle
+  assert.ok(
+    choreoContent.includes("shell?.classList.remove('content-in')"),
+    't4 must remove content-in class from shell'
+  );
+
+  // Runtime assertion: 'mask' present whenever content opacity < 1 during protocol; violation = CANARY I2
+  assert.ok(
+    choreoContent.includes('reportViolation(\'I2\''),
+    'choreo.ts must assert mask presence and report CANARY I2 on violation'
+  );
+
+  // CSS mask defines --glass-base: transparent !important
+  const cssPath = path.join(SRC_DIR, 'index.css');
+  const cssContent = fs.readFileSync(cssPath, 'utf-8');
+  assert.ok(
+    cssContent.includes('html.mask') && cssContent.includes('--glass-base: transparent !important;'),
+    'index.css must set --glass-base: transparent !important under html.mask'
+  );
+  assert.ok(
+    cssContent.includes('.shell.content-out') && cssContent.includes('opacity: 0 !important;'),
+    'index.css must define .shell.content-out with opacity: 0'
+  );
+  assert.ok(
+    cssContent.includes('.shell.content-in') && cssContent.includes('opacity: 1 !important;'),
+    'index.css must define .shell.content-in with opacity: 1'
   );
 });
+
+test('ADDENDUM v18 - F3: Show Protocol (present-ack, re-armed gate)', () => {
+  const hotkeyRsPath = path.join(SRC_TAURI_DIR, 'hotkey.rs');
+  const hotkeyContent = fs.readFileSync(hotkeyRsPath, 'utf-8');
+
+  // Rust emits choreo:present-check with token
+  assert.ok(
+    hotkeyContent.includes('CURRENT_PRESENT_TOKEN'),
+    'hotkey.rs must define CURRENT_PRESENT_TOKEN'
+  );
+  assert.ok(
+    hotkeyContent.includes('choreo:present-check'),
+    'hotkey.rs must emit choreo:present-check'
+  );
+  assert.ok(
+    hotkeyContent.includes('set_window_cloaked(&win, false);'),
+    'hotkey.rs uncloaks only on verified ack'
+  );
+
+  // Frontend present-check handshake
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
+  assert.ok(
+    choreoContent.includes("listen<number>('choreo:present-check'"),
+    'choreo.ts must listen to choreo:present-check'
+  );
+  assert.ok(
+    choreoContent.includes('void root.offsetWidth;'),
+    'choreo.ts must force repaint reflow'
+  );
+  assert.ok(
+    choreoContent.includes("invoke('choreo_present_ack'"),
+    'choreo.ts must ack token to Rust'
+  );
+});
+
 
 
 

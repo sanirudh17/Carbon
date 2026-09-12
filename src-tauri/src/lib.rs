@@ -1369,7 +1369,8 @@ pub fn run() {
             choreo::choreo_hide_overlay,
             choreo::choreo_hide_enlarged,
             choreo::choreo_present_ack,
-            choreo::choreo_notify_painted
+            choreo::choreo_notify_painted,
+            choreo::choreo_log_canary
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

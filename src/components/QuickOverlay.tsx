@@ -217,6 +217,7 @@ export const QuickOverlay: React.FC = () => {
   const previewOpenRef = useRef(previewOpen);
   previewOpenRef.current = previewOpen;
   const targetPreviewOpenRef = useRef<boolean>(previewOpen);
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const previewPaneRef = useRef<HTMLDivElement | null>(null);
 
   // F3 Preview state machine: idle | out | snap | in
@@ -251,6 +252,7 @@ export const QuickOverlay: React.FC = () => {
   const previewLayoutRef = useRef<LayoutTransitionController | null>(null);
   if (!previewLayoutRef.current) {
     previewLayoutRef.current = createPreviewLayoutController({
+      shellRef,
       previewPaneRef,
       previewOpenRef,
       targetPreviewOpenRef,
@@ -1566,7 +1568,12 @@ export const QuickOverlay: React.FC = () => {
         e.dataTransfer.dropEffect = 'copy';
       }}
     >
-      <div className={`overlay ${!previewOpen ? 'no-preview' : ''} ${tab === 'snippets' ? 'sn-tab' : ''}`}>
+      <div
+        ref={shellRef}
+        className={`shell overlay ${!previewOpen ? 'no-preview' : ''} ${tab === 'snippets' ? 'sn-tab' : ''}`}
+        data-mode={previewOpen ? 'expanded' : 'compact'}
+        data-carbon-layout-root
+      >
         <div
           id="content"
           className={`overlay-content ${
@@ -1576,7 +1583,6 @@ export const QuickOverlay: React.FC = () => {
               ? 'content-fading-in'
               : ''
           }`}
-          data-carbon-layout-layer="overlay"
         >
         {/* Top Search Bar — no tab switcher header: reopening restores the
             view you left (clips or snippets, preview open or closed). The

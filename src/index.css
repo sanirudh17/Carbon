@@ -442,21 +442,41 @@ html.no-anim #root {
 
 /* ── F2 SNAP MASK ──
    During cold window size snap, hold mask so repaint-gap frames never flicker. */
+html.mask,
+html.mask *,
 html.wm-resizing,
 html.wm-resizing * {
   animation: none !important;
   transition: none !important;
 }
 
+html.mask,
 html.wm-resizing {
   --glass-base: transparent !important;
   --glass-panel-bg: transparent !important;
 }
 
+html.mask body,
+html.mask .shell,
+html.mask .overlay,
+html.mask .overlay-content,
+html.mask .overlay-preview,
 html.wm-resizing body,
+html.wm-resizing .shell,
 html.wm-resizing .overlay,
+html.wm-resizing .overlay-content,
 html.wm-resizing .overlay-preview {
   background: transparent !important;
+}
+
+.shell.content-out {
+  opacity: 0 !important;
+  transition: opacity 60ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+.shell.content-in {
+  opacity: 1 !important;
+  transition: opacity 100ms cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
 
 #root {

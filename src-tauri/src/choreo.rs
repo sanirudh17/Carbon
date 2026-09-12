@@ -154,6 +154,13 @@ pub fn choreo_notify_painted(app_handle: AppHandle, window_label: String) {
     note_window_painted(&app_handle, &window_label);
 }
 
+#[tauri::command]
+pub fn choreo_log_canary(invariant: String, detail: String) {
+    let line = format!("CANARY {}: {}", invariant, detail);
+    eprintln!("{}", line);
+    crate::paste::log_diag(&line);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
