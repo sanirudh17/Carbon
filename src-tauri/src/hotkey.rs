@@ -138,6 +138,60 @@ fn present_window_now(win: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "windows"))]
 fn present_window_now(_win: &tauri::WebviewWindow) {}
 
+/// I2 OS-ALPHA MASKING: Sets OS-level window opacity (0..255) via Win32 layered attributes.
+/// Used at uncloak so residual unpainted compositor frames composite at alpha ~0 (invisible).
+#[cfg(target_os = "windows")]
+pub fn set_window_alpha(window: &tauri::WebviewWindow, alpha: u8) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
+        WS_EX_LAYERED,
+    };
+    use windows::Win32::Foundation::COLORREF;
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let native = HWND(hwnd.0 as *mut _);
+            let ex = GetWindowLongW(native, GWL_EXSTYLE);
+            if (ex & (WS_EX_LAYERED.0 as i32)) == 0 {
+                let _ = SetWindowLongW(native, GWL_EXSTYLE, ex | (WS_EX_LAYERED.0 as i32));
+            }
+            let _ = SetLayeredWindowAttributes(native, COLORREF(0), alpha, LWA_ALPHA);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_window_alpha(_window: &tauri::WebviewWindow, _alpha: u8) {}
+
+/// Smoothly ramps window OS-level alpha from start to target over duration_ms (80-120ms).
+/// Token-guarded: cancels early if window is hidden or re-shown.
+pub fn ramp_window_alpha(
+    window: tauri::WebviewWindow,
+    start: u8,
+    target: u8,
+    duration_ms: u64,
+    token: u64,
+    is_overlay: bool,
+) {
+    std::thread::spawn(move || {
+        let steps = 10;
+        let step_delay = std::time::Duration::from_millis(duration_ms / steps);
+        for i in 1..=steps {
+            let cur_gen = if is_overlay {
+                OVERLAY_SHOW_GEN.load(Ordering::SeqCst)
+            } else {
+                ENLARGED_SHOW_GEN.load(Ordering::SeqCst)
+            };
+            if cur_gen != token {
+                return;
+            }
+            let a = (start as f64 + (target as f64 - start as f64) * (i as f64 / steps as f64)).round() as u8;
+            set_window_alpha(&window, a);
+            std::thread::sleep(step_delay);
+        }
+        set_window_alpha(&window, target);
+    });
+}
+
 fn uncloak_overlay_if_current(app: &AppHandle, token: Option<u64>) {
     let current_gen = OVERLAY_SHOW_GEN.load(Ordering::SeqCst);
     let expected_token = match token {
@@ -217,8 +271,11 @@ fn uncloak_overlay_if_current(app: &AppHandle, token: Option<u64>) {
             use windows::Win32::Graphics::Dwm::DwmFlush;
             let _ = DwmFlush();
         }
+        // I2 OS-ALPHA MASKING: Start at alpha 0, uncloak DWM, ramp to 255 over 100ms
+        set_window_alpha(&win, 0);
         set_window_cloaked(&win, false);
-        crate::paste::log_diag("[SHOW_OVERLAY] uncloaked after forced present");
+        ramp_window_alpha(win.clone(), 0, 255, 100, expected_token, true);
+        crate::paste::log_diag("[SHOW_OVERLAY] uncloaked after forced present with OS-alpha ramp (0->255 over 100ms)");
     }
 }
 
@@ -284,9 +341,12 @@ fn uncloak_enlarged_if_current(app: &AppHandle, token: Option<u64>) {
             use windows::Win32::Graphics::Dwm::DwmFlush;
             let _ = DwmFlush();
         }
+        // I2 OS-ALPHA MASKING: Start at alpha 0, uncloak DWM, ramp to 255 over 100ms
+        set_window_alpha(&win, 0);
         set_window_cloaked(&win, false);
         MAIN_HAS_PAINTED.store(true, Ordering::SeqCst);
-        crate::paste::log_diag("[SHOW_MAIN] uncloaked after forced present");
+        ramp_window_alpha(win.clone(), 0, 255, 100, expected_token, false);
+        crate::paste::log_diag("[SHOW_MAIN] uncloaked after forced present with OS-alpha ramp (0->255 over 100ms)");
     }
 }
 
@@ -839,7 +899,6 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{
                 SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE,
-                SWP_SHOWWINDOW,
             };
             let size_flag = match cur_size {
                 Some(s) => {
@@ -858,7 +917,7 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
                 pos_y,
                 phys_w as i32,
                 phys_h as i32,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | size_flag,
+                SWP_NOACTIVATE | size_flag,
             );
         }
     }

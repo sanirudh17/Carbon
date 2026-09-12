@@ -539,3 +539,33 @@ export function createPreviewLayoutController(options: {
 
   return { toggle, finalize, notifySnapPresented };
 }
+
+// ── Invariant I1/I2: Persistent Heartbeat while Hidden ──
+// Keeps Chromium's compositor awake and warm even while cloaked/hidden,
+// ensuring zero animation suspension or render freeze on show.
+let heartbeatActive = false;
+
+export function initCompositorHeartbeat(): void {
+  if (typeof window === 'undefined' || heartbeatActive) return;
+  heartbeatActive = true;
+
+  const tick = () => {
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+
+  // Background timer pulse to ensure wakefulness if Chromium throttles rAF while occluded
+  setInterval(() => {
+    if (document.hidden || document.documentElement.classList.contains('wm-hidden')) {
+      document.documentElement.dataset.heartbeat = Date.now().toString();
+    }
+  }, 100);
+}
+
+export function isHeartbeatActive(): boolean {
+  return heartbeatActive;
+}
+
+if (typeof window !== 'undefined') {
+  initCompositorHeartbeat();
+}
