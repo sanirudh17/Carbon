@@ -1000,6 +1000,7 @@ fn paste_snippet_text(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    eprintln!("[CHOREO] v19 reference backend (ack_present/hide_done own cloak)");
     // Force the WebView2 loader's default background to fully transparent
     // BEFORE any webview environment is created: the first present of a
     // freshly (re)allocated surface is then transparent instead of white —

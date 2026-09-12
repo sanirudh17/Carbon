@@ -94,6 +94,8 @@ test('ADDENDUM v19 STEP 1 - Reference setShow (present-ack show)', () => {
   assert.ok(c.includes("html().classList.remove('wm-hidden');"), 'show fades in');
   assert.ok(c.includes("html().classList.add('wm-hidden');"), 'hide fades out');
   assert.ok(c.includes("await invoke('choreo_hide_done');"), 'hide delegates to choreo_hide_done');
+  assert.ok(c.includes('v19 reference frontend loaded'), 'frontend boot marker identifies the build');
+  assert.ok(c.includes('setShow(true) stalled before ack_present'), 'warn-only stall watchdog (never blind-show)');
 });
 
 test('ADDENDUM v19 STEP 1 - Reference setMode (mask at t0, sync resize at t1, spam-safe)', () => {
@@ -181,6 +183,11 @@ test('ADDENDUM v19 - Single shell Tab wiring in QuickOverlay', () => {
   assert.ok(!qo.includes('snap-veil') && !qo.includes('preview-out'), 'no veil classes in JSX');
   assert.ok(!qo.includes('content-fading'), 'no fading classes in JSX');
   assert.ok(!qo.includes('preview-toggled'), 'dead preview-toggled listener removed');
+});
+
+test('ADDENDUM v19 - Backend boot marker identifies the build', () => {
+  const lib = fs.readFileSync(path.join(SRC_TAURI_DIR, 'lib.rs'), 'utf-8');
+  assert.ok(lib.includes('[CHOREO] v19 reference backend'), 'run() logs a v19 boot marker');
 });
 
 test('ADDENDUM v19 - I6: footer labels still swap instantly', () => {

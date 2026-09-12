@@ -23,16 +23,30 @@ export type ChoreoMode = 'compact' | 'expanded';
 export async function setShow(shell: HTMLElement, visible: boolean) {
   if (visible) {
     html().dataset.painted = '0';
-    await win.show();                    // Rust keeps window CLOAKED here
-    void shell.offsetWidth;              // force repaint
-    await raf2();                        // two presented frames
-    html().dataset.painted = '1';
-    await invoke('choreo_ack_present');  // Rust uncloaks ONLY here
-    html().classList.remove('wm-hidden');// 90ms fade-in
+    trace('setShow(true): showing (cloaked)');
+    // Warn-only stall watchdog: a stuck gate must scream, never blind-show.
+    const stall = window.setTimeout(() => {
+      reportViolation('I1', 'setShow(true) stalled before ack_present (show/raf2/ack?)');
+    }, 3000);
+    try {
+      await win.show();                    // Rust keeps window CLOAKED here
+      trace('setShow(true): shown, forcing repaint');
+      void shell.offsetWidth;              // force repaint
+      await raf2();                        // two presented frames
+      trace('setShow(true): 2 rAF done, acking present');
+      html().dataset.painted = '1';
+      await invoke('choreo_ack_present');  // Rust uncloaks ONLY here
+      trace('setShow(true): acked, fading in');
+      html().classList.remove('wm-hidden');// 90ms fade-in
+    } finally {
+      window.clearTimeout(stall);
+    }
   } else {
+    trace('setShow(false): fading out');
     html().classList.add('wm-hidden');   // 90ms fade-out
     await race(once(html(), 'transitionend'), 120);
     await invoke('choreo_hide_done');    // Rust: cloak, then hide
+    trace('setShow(false): hide done');
   }
 }
 
@@ -43,15 +57,18 @@ export async function setMode(shell: HTMLElement, mode: 'compact' | 'expanded',
   busy = true;
   try {
     // t0 ONE TASK: mask + content-out
+    trace(`setMode(${mode}): t0 mask+content-out`);
     html().classList.add('wm-mask');
     shell.classList.add('content-out');
     await race(once(shell, 'transitionend'), 70);
     // t1 ONE TASK: invisible swap + SYNCHRONOUS resize
+    trace(`setMode(${mode}): t1 swap+resize`);
     shell.dataset.mode = mode;
     await win.setSize(new PhysicalSize(size.w, size.h));
     // t2: new-size raster
     await raf2();
     // t3 ONE TASK: unmask + content-in
+    trace(`setMode(${mode}): t3 unmask+content-in`);
     html().classList.remove('wm-mask');
     shell.classList.add('content-in');
     await race(once(shell, 'transitionend'), 120);
@@ -64,6 +81,18 @@ export async function setMode(shell: HTMLElement, mode: 'compact' | 'expanded',
 }
 
 // ── Log-only invariant diagnostics (F0: nothing visual ever renders) ──
+
+let bootTraced = false;
+
+function trace(msg: string): void {
+  try {
+    if (!bootTraced) {
+      bootTraced = true;
+      console.log('[CHOREO] v19 reference frontend loaded');
+    }
+    invoke('log_client_event', { event: `[CHOREO] ${msg}` }).catch(() => {});
+  } catch { /* tracing must never break choreography */ }
+}
 
 export function reportViolation(id: string, message: string): void {
   console.error(`CANARY ${id}`, message);
