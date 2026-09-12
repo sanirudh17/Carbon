@@ -91,20 +91,17 @@ static ENLARGED_SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 /// taps can't queue behind it.
 #[cfg(target_os = "windows")]
 fn present_window_now(win: &tauri::WebviewWindow) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{
-        RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
-    };
-    if let Ok(hwnd) = win.hwnd() {
-        unsafe {
-            let _ = RedrawWindow(
-                HWND(hwnd.0 as *mut _),
-                None,
-                None,
-                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME,
-            );
-        }
+    // Invariants I1, I2, S2/S3 (ADDENDUM v20):
+    // WebView2 renders via DirectComposition, not GDI.
+    // RedrawWindow with RDW_INVALIDATE erased the Win32 window background with the default white brush
+    // before DirectComposition presented, causing white frame flashes on reveal.
+    // DwmFlush ensures compositor state is flushed while cloaked without GDI white erase.
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::Graphics::Dwm::DwmFlush;
+        let _ = DwmFlush();
     }
+    let _ = win;
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -912,7 +909,13 @@ pub fn is_overlay_hiding() -> bool {
 }
 
 fn dismiss_overlay(app: &AppHandle) {
-    if is_overlay_visible() {
+    let should_dismiss = is_overlay_visible()
+        || get_overlay_phase() != OverlayPhase::Hidden
+        || app
+            .get_webview_window("overlay")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+    if should_dismiss {
         hide_overlay_window(app);
     }
 }

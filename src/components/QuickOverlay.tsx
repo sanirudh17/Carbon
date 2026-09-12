@@ -1577,13 +1577,7 @@ export const QuickOverlay: React.FC = () => {
       <div className={`overlay ${!previewOpen ? 'no-preview' : ''} ${tab === 'snippets' ? 'sn-tab' : ''}`}>
         <div
           id="content"
-          className={`overlay-content ${
-            previewPhase === 'out' || previewPhase === 'snap'
-              ? 'content-fading-out'
-              : previewPhase === 'in'
-              ? 'content-fading-in'
-              : ''
-          }`}
+          className="overlay-content"
           data-carbon-layout-layer="overlay"
         >
         {/* Top Search Bar — no tab switcher header: reopening restores the

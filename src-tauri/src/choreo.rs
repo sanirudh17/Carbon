@@ -94,27 +94,15 @@ pub fn set_overlay_preview(
             .map_err(|e| e.to_string())?;
     }
 
-    // Settle-then-present, all behind the renderer's veil: give the renderer
-    // a beat to relayout at the new size, force a synchronous present of the
-    // resized raster, and only then tell the frontend to unveil. Runs on the
-    // Tauri IPC thread, never the hotkey thread.
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    // Invariants I1, I2, I6 (ADDENDUM v20):
+    // Previously used std::thread::sleep(Duration::from_millis(60)) and RedrawWindow.
+    // That caused Symptom S1 (collapse exceeded 200ms budget) and Symptom S2 (GDI RedrawWindow
+    // erased the DirectComposition swapchain causing a white frame flash).
+    // Now we flush via DwmFlush to commit compositor state without GDI white erase, and emit preview-toggled immediately.
     #[cfg(target_os = "windows")]
-    {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::Graphics::Gdi::{
-            RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
-        };
-        if let Ok(hwnd) = window.hwnd() {
-            unsafe {
-                let _ = RedrawWindow(
-                    HWND(hwnd.0 as *mut _),
-                    None,
-                    None,
-                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME,
-                );
-            }
-        }
+    unsafe {
+        use windows::Win32::Graphics::Dwm::DwmFlush;
+        let _ = DwmFlush();
     }
     let _ = app_handle.emit("preview-toggled", PreviewToggled { enabled, r#gen });
     Ok(())

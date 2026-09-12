@@ -262,12 +262,12 @@ export function App() {
 
     window.__carbonRequestEnlargedHide = () => doHide('webview-hotkey');
 
-    // Show choreography: gate + 150ms cloaked settle for the heavy library
-    // tree (rows, async images) so the first uncloaked frame is complete.
+    // Show choreography: warm invocations uncloak immediately after the 2-rAF
+    // paint gate (settleMs=0) to meet Invariant I6 (<=150ms) and eliminate S3 delays.
     const unlistenOpened = listen('enlarged-opened', () => {
       traceChoreo('main enlarged-opened received');
       if (hideHandle) hideHandle.cancel();
-      cancelShow = executeWindowShow('main', undefined, 150);
+      cancelShow = executeWindowShow('main', undefined, 0);
     });
 
     // Hide choreography: ack generation and execute choreo hide

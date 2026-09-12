@@ -57,35 +57,9 @@ export function clearViolations(): void {
 }
 
 function flashCanaryBadge(id: InvariantId): void {
-  try {
-    let canary = document.getElementById('carbon-choreo-canary');
-    if (!canary) {
-      canary = document.createElement('div');
-      canary.id = 'carbon-choreo-canary';
-      canary.setAttribute('data-testid', 'choreo-canary');
-      canary.style.cssText = `
-        position: fixed;
-        top: 0;
-        right: 0;
-        width: 14px;
-        height: 14px;
-        background: #ff0044;
-        z-index: 2147483647;
-        pointer-events: none;
-        border-bottom-left-radius: 4px;
-        box-shadow: 0 0 8px rgba(255, 0, 68, 0.9);
-        transition: opacity 200ms linear;
-      `;
-      document.body?.appendChild(canary);
-    }
-    canary.setAttribute('data-last-violation', id);
-    canary.style.opacity = '1';
-    canary.style.display = 'block';
-
-    window.setTimeout(() => {
-      if (canary) canary.style.opacity = '0';
-    }, 2000);
-  } catch {}
+  // v20 Ground Rules: All diagnostics log/console-only; remove every on-screen diagnostic indicator from all builds.
+  // carbon-choreo-canary visual DOM element removed.
+  console.warn(`[CHOREO CANARY] violation ${id}`);
 }
 
 if (typeof window !== 'undefined') {
@@ -365,9 +339,6 @@ export function createPreviewLayoutController(options: {
   };
 
   const finalize = (targetState?: boolean) => {
-    // Invalidate any in-flight snap ack: a stale present-ack arriving after
-    // this settle must not unveil anything (phase check below also guards).
-    snapGen += 1;
     if (timerId) {
       window.clearTimeout(timerId);
       timerId = null;
@@ -392,20 +363,21 @@ export function createPreviewLayoutController(options: {
     document.getElementById('content')?.classList.remove('kids-veil');
 
     const prevPhase = options.previewPhaseRef.current;
-    const resolvedTarget = typeof targetState === 'boolean' ? targetState : options.targetPreviewOpenRef.current;
-    options.previewOpenRef.current = resolvedTarget;
-    options.targetPreviewOpenRef.current = resolvedTarget;
-    options.setPreviewOpen(resolvedTarget);
-    if (resolvedTarget) {
-      setWindowPreviewSize(true, snapGen);
-    } else {
-      setWindowPreviewSize(false, snapGen);
+    if (typeof targetState === 'boolean') {
+      options.previewOpenRef.current = targetState;
+      options.targetPreviewOpenRef.current = targetState;
+      options.setPreviewOpen(targetState);
+      if (targetState) {
+        setWindowPreviewSize(true, snapGen);
+      } else {
+        setWindowPreviewSize(false, snapGen);
+      }
     }
 
     options.previewPhaseRef.current = 'idle';
     options.setPreviewPhase('idle');
     if (options.recordTransition) {
-      options.recordTransition(prevPhase, 'idle', `finalize(${resolvedTarget})`);
+      options.recordTransition(prevPhase, 'idle', `finalize(${targetState})`);
     }
     assertLayoutRoot();
   };
@@ -431,13 +403,13 @@ export function createPreviewLayoutController(options: {
     // F2.3: layout-root count === 1 sampled every rAF during Tab toggles
     startLayoutRootSampling();
 
-    // Invariant I7: 600ms Watchdog timer (ack-loss fallback only — the veil
-    // normally lifts on the native present-ack, not on this timer).
+    // Invariant I5 & I7: 250ms watchdog (was 600ms in legacy) force-finalizes if ack is lost.
+    const WATCHDOG_MS = 250;
     if (watchdogId) window.clearTimeout(watchdogId);
     watchdogId = window.setTimeout(() => {
-      reportViolation('I7', 'Preview transition watchdog triggered (>600ms, ack lost?)');
+      reportViolation('I7', 'Preview transition watchdog triggered (>250ms, ack lost?)');
       finalize(next);
-    }, 600);
+    }, WATCHDOG_MS);
 
     // This snap's generation: only its own present-ack may unveil it.
     const snapId = ++snapGen;
