@@ -41,7 +41,7 @@ static OVERLAY_HIDE_ACK: AtomicU64 = AtomicU64::new(0);
 /// the layered flag rebuilds the acrylic composition surface, and that
 /// rebuild was itself a white frame in glass mode — the flash on every open.
 #[cfg(target_os = "windows")]
-fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
+pub fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
@@ -71,7 +71,7 @@ fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
+pub fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
     let _ = window;
     if window.label() == "overlay" {
         OVERLAY_CLOAKED.store(cloaked, Ordering::SeqCst);
@@ -783,9 +783,11 @@ fn request_webview_enlarged_hide(app: &AppHandle) {
         if ENLARGED_HIDE_GEN.load(Ordering::SeqCst) == gen {
             if let Some(win) = app2.get_webview_window("main") {
                 if win.is_visible().unwrap_or(false) {
+                    set_window_cloaked(&win, true);
                     crate::paste::log_diag(
-                        "[HOTKEY] Main webview hide-request fallback — native hide.",
+                        "[HOTKEY] hide fallback: cloaked (flash-safe)",
                     );
+                    let _ = app2.emit("choreo-hide-fallback", "main");
                     restore_target_window();
                     let _ = win.eval("document.documentElement.classList.add('wm-hidden')");
                     let _ = win.hide();
@@ -819,9 +821,11 @@ fn request_webview_overlay_hide(app: &AppHandle) {
         {
             if let Some(win) = app2.get_webview_window("overlay") {
                 if win.is_visible().unwrap_or(false) {
+                    set_window_cloaked(&win, true);
                     crate::paste::log_diag(
-                        "[HOTKEY] Webview hide fallback timing out — fast native hide fallback.",
+                        "[HOTKEY] hide fallback: cloaked (flash-safe)",
                     );
+                    let _ = app2.emit("choreo-hide-fallback", "overlay");
                     hide_overlay_window(&app2);
                 }
             }
@@ -844,12 +848,14 @@ pub fn hide_overlay_window(app: &AppHandle) {
     crate::paste::log_diag("[HIDE_OVERLAY] hide_overlay_window entered. Cloaking window...");
 
     if let Some(win) = app.get_webview_window("overlay") {
+        set_window_cloaked(&win, true);
+        OVERLAY_CLOAKED.store(true, Ordering::SeqCst);
         let hide_res = win.hide();
         crate::paste::log_diag(&format!("[HIDE_OVERLAY] win.hide() returned {:?}", hide_res));
     } else {
         crate::paste::log_diag("[HIDE_OVERLAY] overlay window not found!");
+        OVERLAY_CLOAKED.store(true, Ordering::SeqCst);
     }
-    OVERLAY_CLOAKED.store(true, Ordering::SeqCst);
     LAST_HIDE_MS.store(epoch_ms(), Ordering::SeqCst);
 
     // Now restore the previously-active window

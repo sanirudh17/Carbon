@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 /**
  * ADDENDUM v15: Choreography as a single invariant-enforced module (merge-proof).
@@ -82,6 +83,13 @@ function flashCanaryBadge(id: InvariantId): void {
   } catch {}
 }
 
+if (typeof window !== 'undefined') {
+  listen<string>('choreo-hide-fallback', (e) => {
+    console.warn(`[CHOREO CANARY] hide fallback triggered for ${e.payload} (cloaked flash-safe)`);
+    flashCanaryBadge('I1');
+  }).catch(() => {});
+}
+
 // ── Invariant I3: Single Layout Root ──
 
 export function assertLayoutRoot(): boolean {
@@ -89,7 +97,7 @@ export function assertLayoutRoot(): boolean {
   const roots = document.querySelectorAll(
     '[data-carbon-layout-root], [data-carbon-layout-layer="overlay"]'
   );
-  if (roots.length > 1) {
+  if (roots.length !== 1) {
     reportViolation('I3', `Expected exactly 1 live layout root mounted, found ${roots.length}`);
     return false;
   }
@@ -269,7 +277,21 @@ export function createPreviewLayoutController(options: {
   let timerId: number | null = null;
   let rafId: number | null = null;
   let watchdogId: number | null = null;
+  let sampleRafId: number | null = null;
   let lastSentSize: boolean | null = null;
+
+  const startLayoutRootSampling = () => {
+    if (sampleRafId) cancelAnimationFrame(sampleRafId);
+    const sample = () => {
+      assertLayoutRoot();
+      if (options.previewPhaseRef.current !== 'idle') {
+        sampleRafId = requestAnimationFrame(sample);
+      } else {
+        sampleRafId = null;
+      }
+    };
+    sampleRafId = requestAnimationFrame(sample);
+  };
 
   // Dedicated central setSize call: ONLY called within choreo.ts
   const setWindowPreviewSize = (expanded: boolean) => {
@@ -310,6 +332,10 @@ export function createPreviewLayoutController(options: {
       window.clearTimeout(watchdogId);
       watchdogId = null;
     }
+    if (sampleRafId) {
+      cancelAnimationFrame(sampleRafId);
+      sampleRafId = null;
+    }
 
     document.documentElement.classList.remove('wm-resizing');
     if (options.previewPaneRef.current) {
@@ -321,14 +347,18 @@ export function createPreviewLayoutController(options: {
     options.previewOpenRef.current = resolvedTarget;
     options.targetPreviewOpenRef.current = resolvedTarget;
     options.setPreviewOpen(resolvedTarget);
-    setWindowPreviewSize(resolvedTarget);
+    if (resolvedTarget) {
+      setWindowPreviewSize(true);
+    } else {
+      setWindowPreviewSize(false);
+    }
 
     options.previewPhaseRef.current = 'idle';
     options.setPreviewPhase('idle');
     if (options.recordTransition) {
       options.recordTransition(prevPhase, 'idle', `finalize(${resolvedTarget})`);
     }
-    requestAnimationFrame(assertLayoutRoot);
+    assertLayoutRoot();
   };
 
   const toggle = (next: boolean) => {
@@ -349,6 +379,9 @@ export function createPreviewLayoutController(options: {
 
     options.targetPreviewOpenRef.current = next;
 
+    // F2.3: layout-root count === 1 sampled every rAF during Tab toggles
+    startLayoutRootSampling();
+
     // Invariant I7: 250ms Watchdog timer
     if (watchdogId) window.clearTimeout(watchdogId);
     watchdogId = window.setTimeout(() => {
@@ -358,70 +391,57 @@ export function createPreviewLayoutController(options: {
 
     const html = document.documentElement;
 
-    if (next) {
-      // ── EXPAND PATH (Compact -> Expanded Preview) ──
-      // 1. Commit opacity 0 on preview pane
+    // F2 Protocol: content-out (60ms, opacity 0) -> SYNCHRONOUS setSize in same task -> two rAF -> content-in (100ms, translateX settle)
+    const prev = options.previewPhaseRef.current;
+    options.previewPhaseRef.current = 'out';
+    options.setPreviewPhase('out');
+    options.previewPaneRef.current?.classList.add('preview-out');
+    if (options.recordTransition) {
+      options.recordTransition(prev, 'out', next ? 'expand-out' : 'collapse-out');
+    }
+
+    // Step 1: Wait 60ms content-out so content layer reaches opacity 0
+    timerId = window.setTimeout(() => {
+      // Step 2: Content layer opacity is 0 -> SYNCHRONOUS setSize in same task
+      options.previewPaneRef.current?.classList.add('snap-veil');
+      options.previewOpenRef.current = next;
+      options.setPreviewOpen(next);
+      if (next) {
+        setWindowPreviewSize(true);
+      } else {
+        setWindowPreviewSize(false);
+      }
+
       options.previewPhaseRef.current = 'snap';
       options.setPreviewPhase('snap');
       if (options.recordTransition) {
-        options.recordTransition('idle', 'snap', 'open-snap');
+        options.recordTransition('out', 'snap', next ? 'expand-snap' : 'collapse-snap');
       }
 
-      options.previewPaneRef.current?.classList.add('snap-veil');
-
-      // 2. Invariant I2: setSize SYNCHRONOUS in the same task as opacity-0 commit
-      options.previewOpenRef.current = true;
-      options.setPreviewOpen(true);
-      setWindowPreviewSize(true);
-
-      // 3. Invariant I5: Cold gate applies ONLY to first-ever expand
-      const isColdExpand = html.getAttribute('data-painted-expanded') !== '1';
-
-      if (isColdExpand) {
-        html.classList.add('wm-resizing');
-        let snapTicks = 0;
-        const waitColdTicks = () => {
-          rafId = requestAnimationFrame(() => {
-            snapTicks += 1;
-            if (snapTicks < 2) {
-              waitColdTicks();
-              return;
-            }
-            // Double rAF completed: stamp cold gate attribute, release mask & veil
-            html.setAttribute('data-painted-expanded', '1');
-            html.classList.remove('wm-resizing');
-            options.previewPaneRef.current?.classList.remove('snap-veil');
-
-            const prev = options.previewPhaseRef.current;
-            options.previewPhaseRef.current = 'in';
-            options.setPreviewPhase('in');
-            if (options.recordTransition) {
-              options.recordTransition(prev, 'in', 'cold-content-in');
-            }
-
-            timerId = window.setTimeout(() => {
-              options.previewPhaseRef.current = 'idle';
-              options.setPreviewPhase('idle');
-              if (watchdogId) {
-                window.clearTimeout(watchdogId);
-                watchdogId = null;
-              }
-              timerId = null;
-              requestAnimationFrame(assertLayoutRoot);
-            }, 130);
-          });
-        };
-        waitColdTicks();
-      } else {
-        // Warm expand: immediate next frame lifts veil
+      // Step 3: Two rAFs
+      let snapTicks = 0;
+      const waitSnapTicks = () => {
         rafId = requestAnimationFrame(() => {
-          options.previewPaneRef.current?.classList.remove('snap-veil');
+          snapTicks += 1;
+          if (snapTicks < 2) {
+            waitSnapTicks();
+            return;
+          }
 
-          const prev = options.previewPhaseRef.current;
+          // Invariant I5: Cold gate applies ONLY to first-ever expand
+          const isColdExpand = next && html.getAttribute('data-painted-expanded') !== '1';
+          if (isColdExpand) {
+            html.setAttribute('data-painted-expanded', '1');
+          }
+
+          // Lift veil and preview-out
+          options.previewPaneRef.current?.classList.remove('snap-veil', 'preview-out');
+
+          // Step 4: Content-in (100ms, translateX settle)
           options.previewPhaseRef.current = 'in';
           options.setPreviewPhase('in');
           if (options.recordTransition) {
-            options.recordTransition(prev, 'in', 'warm-content-in');
+            options.recordTransition('snap', 'in', next ? 'expand-in' : 'collapse-in');
           }
 
           timerId = window.setTimeout(() => {
@@ -432,60 +452,12 @@ export function createPreviewLayoutController(options: {
               watchdogId = null;
             }
             timerId = null;
-            requestAnimationFrame(assertLayoutRoot);
-          }, 130);
+            assertLayoutRoot();
+          }, 100);
         });
-      }
-    } else {
-      // ── COLLAPSE PATH (F2.2: content-out 60ms -> SYNCHRONOUS setSize -> two rAF -> content-in 100ms) ──
-      // Invariant I5: Collapse is NEVER gated
-      const prev = options.previewPhaseRef.current;
-      options.previewPhaseRef.current = 'out';
-      options.setPreviewPhase('out');
-      options.previewPaneRef.current?.classList.add('preview-out');
-      if (options.recordTransition) {
-        options.recordTransition(prev, 'out', 'collapse-out');
-      }
-
-      timerId = window.setTimeout(() => {
-        // Invariant I2: Content layer is opacity 0, setSize called SYNCHRONOUSLY
-        options.previewPaneRef.current?.classList.add('snap-veil');
-        options.previewOpenRef.current = false;
-        options.setPreviewOpen(false);
-        setWindowPreviewSize(false);
-
-        options.previewPhaseRef.current = 'snap';
-        options.setPreviewPhase('snap');
-
-        // Two rAFs post-collapse
-        let collapseTicks = 0;
-        const waitCollapseTicks = () => {
-          rafId = requestAnimationFrame(() => {
-            collapseTicks += 1;
-            if (collapseTicks < 2) {
-              waitCollapseTicks();
-              return;
-            }
-
-            options.previewPhaseRef.current = 'in';
-            options.setPreviewPhase('in');
-
-            timerId = window.setTimeout(() => {
-              options.previewPaneRef.current?.classList.remove('snap-veil', 'preview-out');
-              options.previewPhaseRef.current = 'idle';
-              options.setPreviewPhase('idle');
-              if (watchdogId) {
-                window.clearTimeout(watchdogId);
-                watchdogId = null;
-              }
-              timerId = null;
-              requestAnimationFrame(assertLayoutRoot);
-            }, 100);
-          });
-        };
-        waitCollapseTicks();
-      }, 60);
-    }
+      };
+      waitSnapTicks();
+    }, 60);
   };
 
   return { toggle, finalize };

@@ -1570,7 +1570,7 @@ export const QuickOverlay: React.FC = () => {
         <div
           id="content"
           className={`overlay-content ${
-            previewPhase === 'out'
+            previewPhase === 'out' || previewPhase === 'snap'
               ? 'content-fading-out'
               : previewPhase === 'in'
               ? 'content-fading-in'
@@ -1824,7 +1824,7 @@ export const QuickOverlay: React.FC = () => {
               ))
             )}
           </div>
-          <div ref={previewPaneRef} className={`overlay-preview ${!previewOpen ? 'collapsed' : ''} ${previewPhase === 'out' ? 'preview-out' : ''}`}>
+          <div ref={previewPaneRef} className={`overlay-preview ${!previewOpen ? 'collapsed' : ''} ${previewPhase === 'out' ? 'preview-out' : ''} ${previewPhase === 'snap' ? 'snap-veil' : ''}`}>
             {tab === 'snippets' ? (
               snSelected ? (
                 <>

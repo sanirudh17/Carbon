@@ -187,3 +187,64 @@ test('ADDENDUM v15 - Visual Canary: frame-by-frame audit runs with zero violatio
   await import(`file://${canaryScript.replace(/\\/g, '/')}`);
 });
 
+test('ADDENDUM v16 - F1: Flash-safe hide (DWM cloak before hide, cloak-only fallback)', () => {
+  const hotkeyRsPath = path.join(SRC_TAURI_DIR, 'hotkey.rs');
+  const hotkeyContent = fs.readFileSync(hotkeyRsPath, 'utf-8');
+
+  // Fallback logs and emits choreo-hide-fallback
+  assert.ok(
+    hotkeyContent.includes('[HOTKEY] hide fallback: cloaked (flash-safe)'),
+    'hotkey.rs fallback must log "[HOTKEY] hide fallback: cloaked (flash-safe)"'
+  );
+  assert.ok(
+    hotkeyContent.includes('app2.emit("choreo-hide-fallback"'),
+    'hotkey.rs must emit "choreo-hide-fallback" event'
+  );
+
+  // set_window_cloaked is called before win.hide()
+  assert.ok(
+    hotkeyContent.includes('set_window_cloaked(&win, true);'),
+    'hotkey.rs must call set_window_cloaked(&win, true) before win.hide()'
+  );
+
+  // Frontend listens to choreo-hide-fallback
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
+  assert.ok(
+    choreoContent.includes('choreo-hide-fallback'),
+    'choreo.ts must listen to choreo-hide-fallback to flash canary'
+  );
+});
+
+test('ADDENDUM v16 - F2: Single-Layout Tab with continuous rAF sampling', () => {
+  const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
+  const choreoContent = fs.readFileSync(choreoTsPath, 'utf-8');
+
+  // assertLayoutRoot strictly enforces exactly 1 root
+  assert.ok(
+    choreoContent.includes('roots.length !== 1'),
+    'assertLayoutRoot must strictly check roots.length !== 1'
+  );
+
+  // startLayoutRootSampling samples every rAF during transitions
+  assert.ok(
+    choreoContent.includes('startLayoutRootSampling'),
+    'choreo.ts must implement startLayoutRootSampling'
+  );
+  assert.ok(
+    choreoContent.includes('sampleRafId = requestAnimationFrame(sample);'),
+    'choreo.ts must sample layout roots every rAF'
+  );
+
+  // Unified 60ms content-out -> sync setSize -> 2 rAF -> 100ms content-in
+  assert.ok(
+    choreoContent.includes('}, 60);'),
+    'choreo.ts must wait 60ms content-out before setSize'
+  );
+  assert.ok(
+    choreoContent.includes('}, 100);'),
+    'choreo.ts must wait 100ms content-in settle'
+  );
+});
+
+

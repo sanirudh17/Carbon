@@ -99,6 +99,7 @@ pub fn hide_overlay(app_handle: &AppHandle) -> Result<(), String> {
 /// Natively hides the enlarged (main) window.
 pub fn hide_enlarged(app_handle: &AppHandle) -> Result<(), String> {
     if let Some(win) = app_handle.get_webview_window("main") {
+        hotkey::set_window_cloaked(&win, true);
         paste::restore_target_window();
         let _ = win.eval("document.documentElement.classList.add('wm-hidden')");
         let _ = win.hide();

@@ -1497,6 +1497,7 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
   return (
     <div
       className="enlarged"
+      data-carbon-layout-root
       tabIndex={0}
       onDragOver={(e) => {
         e.preventDefault();
