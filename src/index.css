@@ -2935,6 +2935,28 @@ section:last-child {
   margin: 8px 0;
 }
 .rich-doc-light .math-inline, .rich-doc-light .math-display { color: #111827; }
+/* v25-B3: theme-flipping paper wrapper for rich_text previews. Dark mode is
+   transparent so colorless fragments inherit theme tokens; light mode keeps
+   the paper document card. */
+.rich-paper {
+  padding: 14px 16px;
+  border-radius: 8px;
+  overflow: hidden;
+  background-clip: padding-box;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--glass-border);
+}
+[data-theme="light"] .rich-paper {
+  background: #ffffff;
+  color: #1f2937;
+  border-color: #e5e7eb;
+}
+/* v25-B3: neutralize UA defaults inside *pasted* rich HTML only (markdown
+   keeps intentional accent links). Bare links/marks inherit theme ink so no
+   source-blue or marker-yellow survives without explicit author styling. */
+.rich-paste a:not([style*="color" i]):not([color]) { color: inherit; }
+.rich-paste mark:not([style]):not([class]) { background: transparent; color: inherit; }
 .rich-doc table {
   width: 100%;
   border-collapse: collapse;

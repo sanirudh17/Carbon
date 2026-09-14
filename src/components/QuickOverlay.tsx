@@ -8,6 +8,7 @@ import { getActionsForClip, handleClipKeyDown, ClipActionHandlers } from '../uti
 import { matchesHotkeyCombo } from '../utils/hotkeys';
 import { setClipDragData } from '../utils/clipDrag';
 import { collectionColorFor, normalizeCollectionColor } from '../utils/collections';
+import { getResolvedCopyHtml } from '../lib/richtext';
 import {
   filterSnippets,
   snippetBucketFor,
@@ -1071,7 +1072,12 @@ export const QuickOverlay: React.FC = () => {
 
   const handleCopyOnly = async (item: ClipItem) => {
     try {
-      await invoke('copy_clip', { id: item.id });
+      // v25-B4: re-copy the resolved (contrast-fixed) HTML + plain fallback.
+      const htmlOverride =
+        item.content_type === 'rich_text' && item.html_content
+          ? getResolvedCopyHtml(item.html_content)
+          : null;
+      await invoke('copy_clip', { id: item.id, html_override: htmlOverride });
       setSelectedIndex(0);
       fetchItems();
       setActionPanelOpen(false);

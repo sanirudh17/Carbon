@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ClipItem, Collection, DbStats, AppSettings, Snippet } from '../types';
 import { collectionColorFor, normalizeCollectionColor } from '../utils/collections';
+import { getResolvedCopyHtml } from '../lib/richtext';
 import { ClipPreview, ClipMetaStrip, getQrCopyLabel, getSpecificTypeLabel, isMarkdownContent, appDisplayName } from './ClipPreview';
 import { getActionsForClip, getPasteActionsForClip, handleClipKeyDown, ClipActionHandlers } from '../utils/clipActions';
 import { matchesHotkeyCombo } from '../utils/hotkeys';
@@ -883,7 +884,12 @@ export const EnlargedWindow: React.FC<EnlargedWindowProps> = ({ onOpenSettings }
 
   const handleCopyOnly = async (item: ClipItem) => {
     try {
-      await invoke('copy_clip', { id: item.id });
+      // v25-B4: re-copy the resolved (contrast-fixed) HTML + plain fallback.
+      const htmlOverride =
+        item.content_type === 'rich_text' && item.html_content
+          ? getResolvedCopyHtml(item.html_content)
+          : null;
+      await invoke('copy_clip', { id: item.id, html_override: htmlOverride });
     } catch (err) {
       console.error('Failed to copy to clipboard:', err);
       if (item.text_content) {

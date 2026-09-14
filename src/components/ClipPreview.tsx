@@ -2,6 +2,11 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { ClipItem, ContentType } from '../types';
 import { getTypeColor, LockIcon, EyeIcon, EyeOffIcon } from './Icons';
+import {
+  resolveHtmlColors,
+  sanitizeRichHtmlFragment,
+  useAppTheme,
+} from '../lib/richtext';
 
 const ImagePreview: React.FC<{ item: ClipItem }> = ({ item }) => {
   const [src, setSrc] = useState<string>(() => (item.image_path ? convertFileSrc(item.image_path) : ''));
@@ -51,117 +56,11 @@ const ImagePreview: React.FC<{ item: ClipItem }> = ({ item }) => {
  * ═════════════════════════════════════════════════════════════════════ */
 
 // ── Rich text sanitization ─────────────────────────────────────────────
-// The HTML lives in the user's own clipboard; still strip anything
-// executable or window-escaping so a hostile snippet can't run.
-const BANNED_TAGS = new Set([
-  'script', 'style', 'iframe', 'object', 'embed', 'link', 'meta', 'base',
-  'form', 'input', 'button', 'select', 'textarea', 'svg', 'math', 'head',
-]);
-const BANNED_PROTOCOLS = ['javascript:', 'vbscript:'];
-
-function extractFragment(html: string): string {
-  if (!html) return '';
-  const cleanStr = html.replace(/\0/g, '').trim();
-
-  const startMarker = '<!--StartFragment-->';
-  const endMarker = '<!--EndFragment-->';
-  const s = cleanStr.indexOf(startMarker);
-  const e = cleanStr.indexOf(endMarker);
-  if (s !== -1 && e !== -1 && e > s) {
-    return cleanStr.slice(s + startMarker.length, e).trim();
-  }
-
-  // Try parsing StartFragment: / EndFragment: offsets
-  const startMatch = cleanStr.match(/StartFragment:(\d+)/i);
-  const endMatch = cleanStr.match(/EndFragment:(\d+)/i);
-  if (startMatch && endMatch) {
-    const startOffset = parseInt(startMatch[1], 10);
-    const endOffset = parseInt(endMatch[1], 10);
-    if (!isNaN(startOffset) && !isNaN(endOffset) && endOffset > startOffset && endOffset <= cleanStr.length) {
-      const slice = cleanStr.slice(startOffset, endOffset).trim();
-      if (slice) return slice;
-    }
-  }
-
-  // If header exists without markers, strip header before <html> or <body>
-  if (cleanStr.startsWith('Version:')) {
-    const bodyIdx = cleanStr.indexOf('<body');
-    if (bodyIdx !== -1) {
-      const tagEnd = cleanStr.indexOf('>', bodyIdx);
-      if (tagEnd !== -1) {
-        const bodyEnd = cleanStr.indexOf('</body>', tagEnd);
-        return cleanStr.slice(tagEnd + 1, bodyEnd !== -1 ? bodyEnd : undefined).trim();
-      }
-    }
-  }
-
-  return cleanStr;
-}
-
-function sanitizeRichHtml(html: string): string {
-  try {
-    const doc = new DOMParser().parseFromString(extractFragment(html), 'text/html');
-    const clean = (node: Element) => {
-      for (const child of Array.from(node.children)) {
-        const tag = child.tagName.toLowerCase();
-        if (BANNED_TAGS.has(tag) || tag === 'head') {
-          child.remove();
-          continue;
-        }
-        if (tag === 'img') {
-          const src = child.getAttribute('src')?.trim() || '';
-          if (src) {
-            // For blob: or auth-gated https: that will 404 in file://, the
-            // Rust side now also captures the DIB rendering of the selection
-            // as a fallback `image_path` on the rich_text item. Keep the
-            // original src but let the fallback image below the HTML be the
-            // authoritative visual — don't dominate the layout with 5×
-            // "[Image not available]" spans.
-            if (src.toLowerCase().startsWith('blob:')) {
-              (child as HTMLElement).style.display = 'none';
-            } else {
-              child.setAttribute('referrerpolicy', 'no-referrer');
-              child.setAttribute('loading', 'lazy');
-              child.setAttribute(
-                'onerror',
-                "this.style.display='none'; var p=document.createElement('span'); p.className='rich-img-fallback'; p.textContent=' [Image] '; this.parentNode.insertBefore(p, this);"
-              );
-              (child as HTMLElement).style.maxWidth = '100%';
-              (child as HTMLElement).style.height = 'auto';
-              (child as HTMLElement).style.display = 'block';
-              (child as HTMLElement).style.margin = '8px 0';
-            }
-          }
-        }
-        // Keep the original background for genuine rich captures (e.g., a
-        // website's white question card). Stripping it was hiding the
-        // website's own white background that the user expects to see.
-        // The dark preview now shows the HTML as-is, with its original
-        // background, so a site's white card renders white and Notepad's
-        // plain wrapper (which has no background) stays dark.
-        for (const attr of Array.from(child.attributes)) {
-          const name = attr.name.toLowerCase();
-          const val = attr.value.trim().toLowerCase();
-          if (
-            name.startsWith('on') ||
-            ((name === 'href' || name === 'src') &&
-              BANNED_PROTOCOLS.some((p) => val.startsWith(p)))
-          ) {
-            // Keep the onerror we just set for img
-            if (tag === 'img' && name === 'onerror') continue;
-            child.removeAttribute(attr.name);
-          }
-        }
-        clean(child);
-      }
-    };
-    clean(doc.body);
-    renderMathInElement(doc.body);
-    return doc.body.innerHTML.replace(/<!--[\s\S]*?-->/g, '');
-  } catch {
-    return '';
-  }
-}
+// Pipeline lives in `src/lib/richtext.ts` (shared with the re-copy path so
+// the clipboard carries resolved colors, B4). Executable / window-escaping
+// markup is stripped; author colors are kept except where they fail the
+// 4.5:1 contrast guarantee (B1), in which case only the foreground is
+// dropped so the text inherits the theme token ink (B2 keeps pairs atomic).
 
 // ── Lightweight LaTeX math prettifier ────────────────────────────────────
 // Clipboard HTML from study-note pages (e.g. Comet) carries raw `$...$`
@@ -745,9 +644,14 @@ export const ClipPreview: React.FC<{ item: ClipItem; forceRaw?: boolean }> = ({ 
     setRevealed(false);
   }, [item.id]);
 
+  const theme = useAppTheme();
+
   const sanitizedHtml = useMemo(
-    () => (item.html_content ? sanitizeRichHtml(item.html_content) : ''),
-    [item.html_content]
+    () =>
+      item.html_content
+        ? sanitizeRichHtmlFragment(item.html_content, theme, (body) => renderMathInElement(body))
+        : '',
+    [item.html_content, theme]
   );
 
   // Sensitive data masking check
@@ -828,12 +732,18 @@ export const ClipPreview: React.FC<{ item: ClipItem; forceRaw?: boolean }> = ({ 
       // Comet, Chrome, localhost docs) carry dark-on-light styling from the
       // source page; rendering them on the app's dark surface makes black
       // text invisible except where the page set its own white background
-      // (the "only diagrams highlighted" bug). So ALL rich_text renders
-      // inside a light document card with forced dark ink, regardless of
-      // source app. Plain Notepad stays dark because it is `text`, not
-      // `rich_text`.
+      // (the "only diagrams highlighted" bug). v25-B: the contrast pass in
+      // the shared pipeline drops illegible fixed ink to the theme token,
+      // so dark mode renders theme-native (no paper card) while light mode
+      // keeps the paper document card. Colorless fragments inherit theme
+      // tokens in both modes (B3).
       if (item.content_type === 'rich_text' && sanitizedHtml) {
-        const richHtml = <div className="rich-doc rich-doc-light" dangerouslySetInnerHTML={{ __html: sanitizedHtml }} />;
+        const richHtml = (
+          <div
+            className={`rich-doc rich-paste${theme === 'light' ? ' rich-doc-light' : ''}`}
+            dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
+          />
+        );
         // If this rich capture also has a DIB fallback image (because its
         // HTML contained <img> with blob: or auth-gated https:), show that
         // captured image below the HTML so the images from sites like
@@ -844,29 +754,21 @@ export const ClipPreview: React.FC<{ item: ClipItem; forceRaw?: boolean }> = ({ 
           </div>
         ) : null;
         return (
-          <div
-            style={{
-              background: '#ffffff',
-              color: '#1f2937',
-              padding: '14px 16px',
-              borderRadius: '8px',
-              border: '1px solid #e5e7eb',
-              overflow: 'hidden',
-              backgroundClip: 'padding-box',
-            }}
-          >
+          <div className="rich-paper">
             {richHtml}
             {fallback}
           </div>
         );
       }
 
-      // Markdown text — formatted Markdown HTML
+      // Markdown text — formatted Markdown HTML. Embedded source colors get
+      // the same contrast resolution so raw-HTML-in-markdown can't hole out.
       if (isMarkdownContent(text)) {
         const renderedMd = renderMarkdownToHtml(text);
         if (renderedMd) {
+          const resolvedMd = resolveHtmlColors(renderedMd, theme);
           return (
-            <div className="rich-doc" dangerouslySetInnerHTML={{ __html: renderedMd }} />
+            <div className="rich-doc" dangerouslySetInnerHTML={{ __html: resolvedMd }} />
           );
         }
       }

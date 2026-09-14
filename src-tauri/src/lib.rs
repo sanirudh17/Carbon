@@ -322,10 +322,19 @@ fn copy_clip(
     state: State<'_, AppState>,
     id: String,
     app_handle: AppHandle,
+    html_override: Option<String>,
 ) -> Result<(), String> {
     paste::log_diag(&format!("[COPY_CLIP] Called for clip '{}'", id));
     let clips = state.db.get_all_entries(None, None, false, None)?;
-    if let Some(item) = clips.into_iter().find(|c| c.id == id) {
+    if let Some(mut item) = clips.into_iter().find(|c| c.id == id) {
+        // v25-B4: the frontend re-copies the *resolved* HTML (contrast-fixed
+        // preview output). Prefer it for rich_text so plain + rich editors
+        // receive legible colors; the plain-text fallback is still written.
+        if let Some(resolved) = html_override {
+            if item.content_type == "rich_text" && !resolved.trim().is_empty() {
+                item.html_content = Some(resolved);
+            }
+        }
         // Respect the "move to top on copy" setting — previously this bumped
         // unconditionally, so disabling the option had no effect here.
         if state.settings.get().move_to_top_on_paste {
