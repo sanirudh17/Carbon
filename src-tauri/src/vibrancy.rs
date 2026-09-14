@@ -290,7 +290,25 @@ pub fn prewarm_first_paint(app: &AppHandle) {
             let Some(win) = app.get_webview_window(label) else {
                 continue;
             };
-            if win.is_visible().unwrap_or(false) {
+            let vis = win.is_visible().unwrap_or(false);
+            // v25-C1: skip only a genuinely on-screen window (visible AND
+            // uncloaked — a real present already happened). Visible-but-
+            // cloaked is prewarm warmth, not a present: forcing the
+            // off-screen present here is what stops the first hotkey show
+            // from racing its first present (the cold white flash).
+            let cloaked = if label == "overlay" {
+                crate::hotkey::OVERLAY_CLOAKED.load(std::sync::atomic::Ordering::SeqCst)
+            } else {
+                crate::hotkey::MAIN_CLOAKED.load(std::sync::atomic::Ordering::SeqCst)
+            };
+            crate::paste::log_diag(&format!(
+                "[BOOT] first-present '{}': visible={} cloaked={} T+{}ms",
+                label,
+                vis,
+                cloaked,
+                crate::hotkey::ms_since_boot()
+            ));
+            if vis && !cloaked {
                 continue;
             }
             let Ok(hwnd) = win.hwnd() else {
@@ -310,6 +328,11 @@ pub fn prewarm_first_paint(app: &AppHandle) {
             unsafe {
                 let _ = ShowWindow(h, SW_HIDE);
             }
+            crate::paste::log_diag(&format!(
+                "[BOOT] first-present '{}' forced off-screen. T+{}ms",
+                label,
+                crate::hotkey::ms_since_boot()
+            ));
             if let Some(p) = orig {
                 let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
                     x: p.x,

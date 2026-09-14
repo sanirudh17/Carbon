@@ -275,7 +275,10 @@ fn uncloak_overlay_if_current(app: &AppHandle, token: Option<u64>) {
         set_window_alpha(&win, 0);
         set_window_cloaked(&win, false);
         ramp_window_alpha(win.clone(), 0, 255, 100, expected_token, true);
-        crate::paste::log_diag("[SHOW_OVERLAY] uncloaked after forced present with OS-alpha ramp (0->255 over 100ms)");
+        crate::paste::log_diag(&format!(
+            "[SHOW_OVERLAY] uncloaked after forced present with OS-alpha ramp (0->255 over 100ms). T+{}ms",
+            ms_since_boot()
+        ));
     }
 }
 
@@ -346,7 +349,10 @@ fn uncloak_enlarged_if_current(app: &AppHandle, token: Option<u64>) {
         set_window_cloaked(&win, false);
         MAIN_HAS_PAINTED.store(true, Ordering::SeqCst);
         ramp_window_alpha(win.clone(), 0, 255, 100, expected_token, false);
-        crate::paste::log_diag("[SHOW_MAIN] uncloaked after forced present with OS-alpha ramp (0->255 over 100ms)");
+        crate::paste::log_diag(&format!(
+            "[SHOW_MAIN] uncloaked after forced present with OS-alpha ramp (0->255 over 100ms). T+{}ms",
+            ms_since_boot()
+        ));
     }
 }
 
@@ -363,6 +369,57 @@ pub fn note_enlarged_painted(app: &AppHandle, token: Option<u64>) {
 pub static OVERLAY_CLOAKED: AtomicBool = AtomicBool::new(true);
 pub static MAIN_CLOAKED: AtomicBool = AtomicBool::new(true);
 pub static MAIN_HAS_PAINTED: AtomicBool = AtomicBool::new(false);
+
+/// Process boot instant (v25-C2): boot/show logs anchor here so cold vs warm
+/// first-presents correlate across the wall-clock and performance.now clocks.
+static BOOT_INSTANT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub fn note_process_boot() {
+    let _ = BOOT_INSTANT.set(std::time::Instant::now());
+}
+
+pub fn ms_since_boot() -> u128 {
+    BOOT_INSTANT.get().map(|t| t.elapsed().as_millis()).unwrap_or(0)
+}
+
+/// v25-C1 bounded show recovery. The cloak gate keeps an early (PREWARM)
+/// hotkey invisible until the renderer acks paint — but a dead or missed ack
+/// must never wedge the window invisible. 500ms after the *-opened emit, a
+/// still-cloaked current-generation show takes the same flash-safe
+/// alpha-ramp uncloak the ack path uses; it never shows unpainted content
+/// (uncloak forces present + DwmFlush + alpha 0 ramp first).
+fn spawn_show_recovery(app: &AppHandle, kind: &'static str, gen: u64) {
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if kind == "overlay" {
+            if OVERLAY_SHOW_GEN.load(Ordering::SeqCst) != gen
+                || get_overlay_phase() != OverlayPhase::Showing
+                || !OVERLAY_CLOAKED.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            crate::paste::log_diag(&format!(
+                "[SHOW_OVERLAY] 500ms show watchdog: still cloaked with no painted-ack (gen {}). Flash-safe recovery uncloak. T+{}ms",
+                gen,
+                ms_since_boot()
+            ));
+            uncloak_overlay_if_current(&app2, Some(gen));
+        } else {
+            if ENLARGED_SHOW_GEN.load(Ordering::SeqCst) != gen
+                || !MAIN_CLOAKED.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            crate::paste::log_diag(&format!(
+                "[SHOW_MAIN] 500ms show watchdog: still cloaked with no painted-ack (gen {}). Flash-safe recovery uncloak. T+{}ms",
+                gen,
+                ms_since_boot()
+            ));
+            uncloak_enlarged_if_current(&app2, Some(gen));
+        }
+    });
+}
 
 /// Epoch-milliseconds of the last overlay cloak, used for diagnostics around
 /// the toggle path (see handle_overlay_hotkey). 0 = never hidden this run.
@@ -621,7 +678,13 @@ pub fn prewarm_windows(app: &AppHandle) {
             let mat = crate::vibrancy::WindowMaterial::from_str(&settings.window_material);
             crate::vibrancy::apply_window_material(&win, mat);
             crate::vibrancy::set_window_default_background(&win, mat, &settings.theme);
-            crate::webview_bg::set_webview_transparent_background(win.as_ref());
+            // v25-C1: transparent controller default only for glass materials.
+            // For Solid the line above already set the opaque theme match —
+            // forcing transparent here made the cold frame composite the
+            // white root instead of the Solid surface.
+            if mat != crate::vibrancy::WindowMaterial::Solid {
+                crate::webview_bg::set_webview_transparent_background(win.as_ref());
+            }
 
             // Cloak the overlay window and make it WS_VISIBLE without activating,
             // so WebView2 connects its swapchain and finishes its first paint
@@ -645,7 +708,10 @@ pub fn prewarm_windows(app: &AppHandle) {
             crate::vibrancy::set_round_corners(&main_win);
             crate::vibrancy::apply_window_material(&main_win, mat);
             crate::vibrancy::set_window_default_background(&main_win, mat, &settings.theme);
-            crate::webview_bg::set_webview_transparent_background(main_win.as_ref());
+            // v25-C1: see overlay above — never clobber Solid's opaque match.
+            if mat != crate::vibrancy::WindowMaterial::Solid {
+                crate::webview_bg::set_webview_transparent_background(main_win.as_ref());
+            }
             set_window_cloaked(&main_win, true);
         }
 
@@ -947,6 +1013,8 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
         hide_gen: show_hide_gen,
     };
     let _ = app_handle.emit("overlay-opened", &opened_payload);
+    // v25-C1: bounded recovery if the painted-ack never arrives (cold boot).
+    spawn_show_recovery(app_handle, "overlay", overlay_gen);
     let cached_opt = {
         let mut cache = OVERLAY_PREWARM_CACHE.lock().unwrap();
         if cache.is_none() {
@@ -1009,6 +1077,8 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         let focus_res = main_win.set_focus();
         crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}, post-show is_visible={}", show_res, focus_res, main_win.is_visible().unwrap_or(false)));
         let _ = app_handle.emit("enlarged-opened", EnlargedOpenedPayload { token: enlarged_gen });
+        // v25-C1: bounded recovery if the painted-ack never arrives.
+        spawn_show_recovery(app_handle, "main", enlarged_gen);
         return;
     }
     let is_visible = is_main_visible() && main_win.is_visible().unwrap_or(false);
@@ -1043,6 +1113,8 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
             }
         });
         let _ = app_handle.emit("enlarged-opened", EnlargedOpenedPayload { token: enlarged_gen });
+        // v25-C1: bounded recovery if the painted-ack never arrives.
+        spawn_show_recovery(app_handle, "main", enlarged_gen);
     }
 }
 

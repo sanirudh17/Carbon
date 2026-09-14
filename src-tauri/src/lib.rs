@@ -1054,6 +1054,8 @@ fn paste_snippet_text(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // v25-C2: anchor boot-relative timestamps before anything else runs.
+    hotkey::note_process_boot();
     // Force the WebView2 loader's default background to fully transparent
     // BEFORE any webview environment is created: the first present of a
     // freshly (re)allocated surface is then transparent instead of white —
@@ -1071,6 +1073,13 @@ pub fn run() {
             // color when that material is active, before any hidden window is shown.
             tauri::plugin::Builder::<tauri::Wry>::new("carbon-webview-transparent")
                 .on_webview_ready(|webview| {
+                    // v25-C2: environment-init timestamp per webview; cold
+                    // vs warm first-presents correlate against this.
+                    crate::paste::log_diag(&format!(
+                        "[BOOT] webview-ready label='{}' T+{}ms",
+                        webview.label(),
+                        crate::hotkey::ms_since_boot()
+                    ));
                     crate::vibrancy::set_webview_default_background(
                         &webview,
                         crate::vibrancy::WindowMaterial::Acrylic,
@@ -1098,6 +1107,9 @@ pub fn run() {
                 let enlarged_gen = hotkey::next_enlarged_show_gen();
                 let _ = app.emit("enlarged-opened", hotkey::EnlargedOpenedPayload { token: enlarged_gen });
             } else if let Some(win) = app.get_webview_window("overlay") {
+                // v25-C1: cloak-first like the main branch — a native show
+                // with no ack gate is an unpainted show.
+                hotkey::set_window_cloaked(&win, true);
                 let _ = win.show();
                 let _ = win.set_focus();
                 let overlay_gen = hotkey::next_overlay_show_gen();

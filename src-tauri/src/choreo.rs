@@ -57,7 +57,10 @@ pub fn set_overlay_preview(
     // Instant centered snap behind renderer mask:
     let mat = vibrancy::WindowMaterial::from_str(&settings.window_material);
     vibrancy::set_window_default_background(window, mat, &settings.theme);
-    crate::webview_bg::set_webview_transparent_background(window.as_ref());
+    // v25-C1: never clobber Solid's opaque match with transparent.
+    if mat != vibrancy::WindowMaterial::Solid {
+        crate::webview_bg::set_webview_transparent_background(window.as_ref());
+    }
 
     #[cfg(windows)]
     {
