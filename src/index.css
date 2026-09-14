@@ -874,6 +874,11 @@ html:not([data-material="solid"]) .overlay-list .empty .sub {
   background: transparent;
   overflow: hidden;
   background-clip: padding-box;
+  /* Perf: skip offscreen rows' rendering so 500-item commits don't starve
+     the show/Tab rAF chains (the ~1s toggle). Reserved intrinsic height
+     keeps the scrollbar stable; scrollIntoView still forces render. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
 }
 
 .row:hover {

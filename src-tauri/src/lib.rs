@@ -1124,12 +1124,14 @@ pub fn run() {
                 let _ = win.show();
                 let _ = win.set_focus();
                 let overlay_gen = hotkey::next_overlay_show_gen();
-                let _ = app.emit("overlay-opened", hotkey::OverlayOpenedPayload {
+                let payload = hotkey::OverlayOpenedPayload {
                     token: overlay_gen,
                     preview_enabled: true,
                     target_app: None,
                     hide_gen: 0,
-                });
+                };
+                hotkey::remember_overlay_opened(&payload);
+                let _ = app.emit("overlay-opened", payload);
             }
         }))
         .plugin(tauri_plugin_opener::init())
@@ -1382,6 +1384,7 @@ pub fn run() {
             hide_overlay,
             overlay_hide_ack,
             overlay_phase_ack,
+            hotkey::claim_pending_show,
             overlay_painted,
             enlarged_hide_ack,
             enlarged_painted,

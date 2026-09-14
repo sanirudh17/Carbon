@@ -103,6 +103,65 @@ pub fn next_overlay_show_gen() -> u64 {
     OVERLAY_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1
 }
 
+/// Last emitted overlay show payload, for late listeners (cold boot) to claim.
+static LAST_OVERLAY_OPENED: Mutex<Option<OverlayOpenedPayload>> = Mutex::new(None);
+
+pub(crate) fn remember_overlay_opened(payload: &OverlayOpenedPayload) {
+    *LAST_OVERLAY_OPENED.lock().unwrap() = Some(payload.clone());
+}
+
+/// Cold-start handshake: a renderer that attached its *-opened listener AFTER
+/// the show was emitted (missed event) claims the pending show here and runs
+/// the same ack gate immediately — instead of waiting out the 300ms retry
+/// ladder or, worse, taking the last-resort ramp on a half-loaded page.
+/// Returns None when no show is pending (stale gen, hidden phase, uncloaked).
+#[tauri::command]
+pub(crate) fn claim_pending_show(
+    app_handle: AppHandle,
+    window_label: String,
+) -> Result<Option<serde_json::Value>, String> {
+    if window_label == "overlay" {
+        let gen = OVERLAY_SHOW_GEN.load(Ordering::SeqCst);
+        if gen == 0
+            || get_overlay_phase() != OverlayPhase::Showing
+            || !OVERLAY_CLOAKED.load(Ordering::SeqCst)
+        {
+            return Ok(None);
+        }
+        let payload = LAST_OVERLAY_OPENED.lock().unwrap().clone();
+        match payload {
+            Some(p) if p.token == gen => {
+                crate::paste::log_diag(&format!(
+                    "[SHOW_OVERLAY] late listener claimed pending show (gen {}). T+{}ms",
+                    gen,
+                    ms_since_boot()
+                ));
+                Ok(Some(serde_json::to_value(p).map_err(|e| e.to_string())?))
+            }
+            _ => Ok(None),
+        }
+    } else if window_label == "main" || window_label == "enlarged" {
+        let gen = ENLARGED_SHOW_GEN.load(Ordering::SeqCst);
+        let pending = gen > 0
+            && MAIN_CLOAKED.load(Ordering::SeqCst)
+            && app_handle
+                .get_webview_window("main")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+        if !pending {
+            return Ok(None);
+        }
+        crate::paste::log_diag(&format!(
+            "[SHOW_MAIN] late listener claimed pending show (gen {}). T+{}ms",
+            gen,
+            ms_since_boot()
+        ));
+        Ok(Some(serde_json::json!({ "token": gen })))
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn next_enlarged_show_gen() -> u64 {
     ENLARGED_SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1
 }
@@ -1071,6 +1130,7 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
     };
     let _ = app_handle.emit("overlay-opened", &opened_payload);
     // v26-A2: bounded retry-then-ramp recovery if the ack never arrives.
+    remember_overlay_opened(&opened_payload);
     spawn_show_recovery(app_handle, ShowKind::Overlay(opened_payload.clone()), overlay_gen);
     let cached_opt = {
         let mut cache = OVERLAY_PREWARM_CACHE.lock().unwrap();

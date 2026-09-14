@@ -281,6 +281,18 @@ export function App() {
       doHide('hide-requested');
     });
 
+    // Cold-start handshake (same as overlay): claim a show emitted before
+    // this listener attached and run the identical gated path.
+    invoke<{ token?: number } | null>('claim_pending_show', { windowLabel: 'main' })
+      .then((p) => {
+        if (p && typeof p.token === 'number') {
+          traceChoreo(`main claimed pending show (gen=${p.token})`);
+          if (hideHandle) hideHandle.cancel();
+          cancelShow = executeWindowShow('main', undefined, 0, p.token);
+        }
+      })
+      .catch(() => {});
+
     // v26-C1 boot invariant: a window visible at mount WITHOUT a show token
     // must never run the tokenless gate (Rust rejects tokenless uncloaks,
     // which wedged a cloaked-invisible window). Re-cloak + hide to the warm

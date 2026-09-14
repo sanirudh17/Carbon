@@ -334,6 +334,15 @@ export const QuickOverlay: React.FC = () => {
         pinnedOnly: false,
         collectionId: null,
       });
+      // Fast path: every show re-fetches, but re-rendering 500 rows + image
+      // thumbs on the UI thread starves the show/Tab rAF chains (the ~1s
+      // toggle + dropped presses). Bail when the list identity is unchanged.
+      const sig = (res || []).map((i) => `${i.id}:${i.updated_at}`).join(',');
+      if (sig === itemSigRef.current) {
+        setInitialLoaded(true);
+        return;
+      }
+      itemSigRef.current = sig;
       setItems(res || []);
       setInitialLoaded(true);
       setSelectedIndex(0);
@@ -355,6 +364,9 @@ export const QuickOverlay: React.FC = () => {
 
   const searchRef = useRef(search);
   searchRef.current = search;
+  // Identity signatures: skip identical re-renders on every show (see fetchItems).
+  const itemSigRef = useRef<string>('');
+  const snSigRef = useRef<string>('');
 
   useEffect(() => {
     fetchItems();
@@ -365,6 +377,9 @@ export const QuickOverlay: React.FC = () => {
     try {
       const list = await invoke<Snippet[]>('list_snippets');
       if (Array.isArray(list)) {
+        const sig = list.map((s) => `${s.id}:${s.last_used_at ?? ''}`).join(',');
+        if (sig === snSigRef.current) return;
+        snSigRef.current = sig;
         setSnSnippets(list);
         setSnSelectedId((prev) => {
           if (list.length === 0) return null;
@@ -811,6 +826,7 @@ export const QuickOverlay: React.FC = () => {
 
     const unlistenData = safeListen<ClipItem[]>('overlay-data', (e) => {
       if (Array.isArray(e.payload)) {
+        itemSigRef.current = e.payload.map((i) => `${i.id}:${i.updated_at}`).join(',');
         setItems(e.payload);
         setInitialLoaded(true);
         setSelectedIndex(0);
@@ -837,14 +853,18 @@ export const QuickOverlay: React.FC = () => {
       window.addEventListener('load', () => { windowLoaded = true; }, { once: true });
     }
 
-    const unlistenOpened = safeListen<{
-      token?: number;
-      preview_enabled?: boolean;
-      target_app?: string | null;
-      hide_gen?: number;
-    } | number>('overlay-opened', (e) => {
+    type OverlayOpenedPayload =
+      | {
+          token?: number;
+          preview_enabled?: boolean;
+          target_app?: string | null;
+          hide_gen?: number;
+        }
+      | number;
+    // Shared by the live listener and the cold-start claim below: a missed
+    // *-opened event must run the exact same gate, never a divergent path.
+    const handleOverlayOpened = (payload: OverlayOpenedPayload | undefined) => {
       logClient('Received overlay-opened event.');
-      const payload = e?.payload;
       const token = typeof payload === 'object' && payload !== null && typeof payload.token === 'number'
         ? payload.token
         : (typeof payload === 'number' ? payload : undefined);
@@ -899,7 +919,24 @@ export const QuickOverlay: React.FC = () => {
         .catch(() => {
           focusSearchInput();
         });
-    });
+    };
+
+    const unlistenOpened = safeListen<OverlayOpenedPayload>('overlay-opened', (e) =>
+      handleOverlayOpened(e?.payload)
+    );
+
+    // Cold-start handshake: the show may have been emitted before this
+    // listener attached. Claim it and run the same gate immediately — this
+    // is what makes the first-ever press fast and flash-free instead of
+    // limping through the retry ladder onto a half-loaded page.
+    invoke<OverlayOpenedPayload | null>('claim_pending_show', { windowLabel: 'overlay' })
+      .then((payload) => {
+        if (payload && typeof payload === 'object' && typeof payload.token === 'number') {
+          logClient(`Claimed pending overlay show (gen=${payload.token}).`);
+          handleOverlayOpened(payload);
+        }
+      })
+      .catch(() => {});
 
     const unlistenCancelHide = safeListen<{ token?: number; hide_gen?: number } | number>(
       'overlay-cancel-hide',
