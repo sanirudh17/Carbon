@@ -84,7 +84,7 @@
   --glass-pill-text: rgba(255, 255, 255, 0.90);
   --glass-bg: var(--glass-panel-bg);
   --glass-surface: var(--glass-sidebar);
-  --inapp-blur: blur(20px) saturate(180%); /* v25(A): generator recipe unification */
+  --inapp-blur: blur(20px) saturate(160%); /* v26-E: pinned to release */
   --app-window-bg: transparent;
   /* ── Liquid-glass sheens (ADDENDUM v25-A; white/black alpha only) ── */
   --glass-sheen-a: linear-gradient(to left top, rgba(255, 255, 255, 0.065), transparent 50%);
@@ -95,9 +95,9 @@
   --surface-float-solid: #15161B;
   --surface-float: var(--surface-float-glass);
   --surface-float-bg: var(--surface-float-glass);
-  --surface-float-border: 1px solid rgba(255, 255, 255, 0.12); /* v25(A): recipe border alpha */
+  --surface-float-border: 1px solid var(--glass-hairline); /* v26-E: pinned to release */
   --surface-float-shadow: 0 24px 64px rgba(0, 0, 0, 0.50);
-  --surface-float-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.10); /* v25(A): inset sheen */
+  --surface-float-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07); /* v26-E: pinned */
   --backdrop-blur: blur(24px);
   --backdrop-dim: rgba(0, 0, 0, 0.30);
 }
@@ -199,7 +199,7 @@ html.win-library body {
   --glass-pill-text: rgba(0, 0, 0, 0.80);
   --glass-bg: var(--glass-panel-bg);
   --glass-surface: var(--glass-sidebar);
-  --inapp-blur: blur(20px) saturate(180%); /* v25(A) */
+  --inapp-blur: blur(20px) saturate(160%); /* v26-E: pinned to release */
   --app-window-bg: transparent;
 
   /* ── Floating-surface Material Tokens (Light) (ADDENDUM v14) ── */
@@ -207,9 +207,9 @@ html.win-library body {
   --surface-float-solid: #FFFFFF;
   --surface-float: var(--surface-float-glass);
   --surface-float-bg: var(--surface-float-glass);
-  --surface-float-border: 1px solid rgba(0, 0, 0, 0.06); /* v25(A): light hairline */
+  --surface-float-border: 1px solid var(--glass-hairline); /* v26-E: pinned to release */
   --surface-float-shadow: 0 24px 64px rgba(0, 0, 0, 0.18);
-  --surface-float-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.35); /* v25(A): light inner */
+  --surface-float-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.70); /* v26-E: pinned */
   --backdrop-blur: blur(24px);
   --backdrop-dim: rgba(255, 255, 255, 0.25);
 }
@@ -4098,23 +4098,25 @@ section:last-child {
   align-items: center;
   text-align: center;
   background: rgba(16, 17, 21, 0.72);
-  backdrop-filter: var(--inapp-blur); /* v25(A): recipe unification (was 28px) */
-  -webkit-backdrop-filter: var(--inapp-blur);
-  border: var(--surface-float-border);
-  border-radius: 14px; /* v25(A): Carbon scale, never 36 */
+  backdrop-filter: blur(28px) saturate(180%); /* v26-E: pinned to release */
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px; /* v26-E: pinned to release */
   overflow: hidden;
   background-clip: padding-box;
   padding: 32px 28px;
   width: 100%;
   max-width: 320px;
-  box-shadow: var(--surface-float-shadow), var(--surface-float-highlight);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.50),
+              inset 0 1px 0 rgba(255, 255, 255, 0.08);
   animation: modalScaleIn 160ms var(--ease-out);
 }
 
 [data-theme="light"] .col-locked-card {
   background: rgba(255, 255, 255, 0.72);
-  border: var(--surface-float-border);
-  box-shadow: var(--surface-float-shadow), var(--surface-float-highlight);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.16),
+              inset 0 1px 0 rgba(255, 255, 255, 0.70);
 }
 
 .col-locked-icon {
@@ -4595,8 +4597,8 @@ section:last-child {
 
 .modal-card {
   background: var(--surface-float-bg);
-  backdrop-filter: var(--inapp-blur); /* v25(A): recipe unification (was 24px) */
-  -webkit-backdrop-filter: var(--inapp-blur);
+  backdrop-filter: blur(24px) saturate(180%); /* v26-E: pinned to release */
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: var(--surface-float-border);
   border-radius: 14px;
   width: 340px;
