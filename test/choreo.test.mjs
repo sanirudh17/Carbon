@@ -95,20 +95,20 @@ test('ADDENDUM v15 - Invariant I2 & F2.2: Sizing changes synchronously in same t
   const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
   const content = fs.readFileSync(choreoTsPath, 'utf-8');
 
-  // Verify collapse path: 60ms timeout -> synchronous setWindowPreviewSize(false)
+  // v26-B1: veils apply in the same task as the layout swap; the native
+  // resize lands after two rAFs (no timed content-out wait).
   assert.ok(
     content.includes('setWindowPreviewSize(next, snapId);'),
     'Snap must synchronously request the native resize with its generation'
   );
   assert.ok(
-    content.includes('}, 60);'),
-    'Collapse path must wait 60ms content-out before setSize'
+    content.includes("classList.add('preview-out', 'snap-veil')"),
+    'Tab must veil instantaneously in the toggle task (zero transitions)'
   );
-
-  // Verify expand path: veil added -> synchronous setWindowPreviewSize(true)
   assert.ok(
-    content.includes('options.previewPaneRef.current?.classList.add(\'snap-veil\');'),
-    'Expand path must add snap-veil synchronously'
+    content.includes('rafId = requestAnimationFrame(() => {') &&
+    content.includes('rafId = requestAnimationFrame(() => {'),
+    'Two nested rAFs must land the raster before the synchronous resize'
   );
   assert.ok(
     content.includes('setWindowPreviewSize(true, snapGen)'),
@@ -116,35 +116,31 @@ test('ADDENDUM v15 - Invariant I2 & F2.2: Sizing changes synchronously in same t
   );
 });
 
-test('ADDENDUM v15 - Invariant I4: Fade target per mode (Glass -> html, Solid -> #root)', () => {
+test('ADDENDUM v15 - Invariant I4: hide fades #content only (v26-A3 supersedes html/#root fades)', () => {
   const cssPath = path.join(SRC_DIR, 'index.css');
   const cssContent = fs.readFileSync(cssPath, 'utf-8');
 
   assert.ok(
     cssContent.includes('html:not([data-material="solid"]).wm-hiding'),
-    'CSS must fade html in glass mode'
+    'CSS must keep a glass wm-hiding rule (pointer-events gate, no opacity fade)'
   );
   assert.ok(
-    cssContent.includes('html:not([data-material="solid"]) #root.wm-fade-target'),
-    'CSS must keep #root opacity: 1 in glass mode'
+    !cssContent.includes('transition: opacity 90ms'),
+    'CSS must not fade html/#root on hide (acrylic white-fallback risk)'
   );
   assert.ok(
-    cssContent.includes('html[data-material="solid"].wm-hiding #root.wm-fade-target'),
-    'CSS must fade #root in solid mode'
+    cssContent.includes('transition: opacity 70ms linear'),
+    'CSS must fade #content 70ms on hide'
   );
 });
 
-test('ADDENDUM v15 - Invariant I5: Cold gate applies ONLY to first-ever expand, never collapse', () => {
+test('ADDENDUM v15 - Invariant I5: zero-transition protocol needs no cold gate (v26-B1 retires the stamp)', () => {
   const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
   const content = fs.readFileSync(choreoTsPath, 'utf-8');
 
   assert.ok(
-    content.includes('data-painted-expanded'),
-    'choreo.ts must use data-painted-expanded cold gate attribute'
-  );
-  assert.ok(
-    content.includes('isColdExpand'),
-    'choreo.ts must check isColdExpand only on expand path'
+    !content.includes('isColdExpand'),
+    'choreo.ts must not branch on a cold-expand gate (veils are instantaneous)'
   );
 });
 
@@ -236,14 +232,15 @@ test('ADDENDUM v16 - F2: Single-Layout Tab with continuous rAF sampling', () => 
     'choreo.ts must sample layout roots every rAF'
   );
 
-  // Unified 60ms content-out -> sync setSize -> 2 rAF -> 100ms content-in
+  // v26-B1: masked instant swap — no timed beats; two rAFs land the raster,
+  // the ack-gated veil lift settles in one frame.
   assert.ok(
-    choreoContent.includes('}, 60);'),
-    'choreo.ts must wait 60ms content-out before setSize'
+    !choreoContent.includes('Step 1: Wait 60ms'),
+    'choreo.ts must not wait a timed content-out before setSize'
   );
   assert.ok(
-    choreoContent.includes('}, 100);'),
-    'choreo.ts must wait 100ms content-in settle'
+    !choreoContent.includes('Content-in (100ms'),
+    'choreo.ts must not settle content-in on a timer'
   );
 });
 

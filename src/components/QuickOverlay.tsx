@@ -1627,7 +1627,9 @@ export const QuickOverlay: React.FC = () => {
             view you left (clips or snippets, preview open or closed). The
             placeholder announces the active tab; Left/Right in an empty
             bar toggle focus to the other tab's bar. */}
-        <div className={`searchbar has-app-filter ${tab === 'snippets' ? 'inactive-tab' : ''}`}>
+        {/* v26-B2: single mounted searchbar — no crossfade, never two mounted. */}
+        {tab === 'clips' && (
+        <div className="searchbar has-app-filter">
             <span className="search-ic">
               <SearchIcon />
             </span>
@@ -1687,8 +1689,9 @@ export const QuickOverlay: React.FC = () => {
                 ...typeFilterOptions,
               ]}
             />
-          </div>
-          <div className={`searchbar sn-searchbar ${tab === 'clips' ? 'inactive-tab' : ''}`}>
+          </div>)}
+          {tab === 'snippets' && (
+          <div className="searchbar sn-searchbar">
             <span className="search-ic">
               <SearchIcon />
             </span>
@@ -1724,7 +1727,7 @@ export const QuickOverlay: React.FC = () => {
                 ]}
               />
             </span>
-          </div>
+          </div>)}
 
         {tab === 'clips' && pasteQueue.length > 0 && (
           <div className="queue-banner" style={{ margin: '0 10px 8px 10px' }}>
@@ -1754,7 +1757,9 @@ export const QuickOverlay: React.FC = () => {
 
         {/* Master-Detail Layout */}
         <div className="overlay-body">
-          <div className={`overlay-list ${tab === 'snippets' ? 'inactive-tab' : ''}`}>
+          {/* v26-B2: single mounted list root — clips OR snippets, never both. */}
+          {tab === 'clips' && (
+          <div className="overlay-list">
             {displayItems.length === 0 ? (
               initialLoaded ? (
                 <div className="empty">
@@ -1809,9 +1814,10 @@ export const QuickOverlay: React.FC = () => {
               ));
             })()
           )}
-          </div>
-          {/* Snippets list (always mounted; hidden when the Clips tab is active) */}
-          <div className={`overlay-list sn-overlay-list ${tab === 'clips' ? 'inactive-tab' : ''}`}>
+          </div>)}
+          {/* Snippets list (mounted only when the Snippets tab is active) */}
+          {tab === 'snippets' && (
+          <div className="overlay-list sn-overlay-list">
             {snSnippets.length === 0 ? (
               snInitialLoaded ? (
                 <div className="empty">
@@ -1868,7 +1874,7 @@ export const QuickOverlay: React.FC = () => {
                 </div>
               ))
             )}
-          </div>
+          </div>)}
           <div ref={previewPaneRef} className={`overlay-preview ${!previewOpen ? 'collapsed' : ''} ${previewPhase === 'out' ? 'preview-out' : ''} ${previewPhase === 'snap' ? 'snap-veil' : ''}`}>
             {tab === 'snippets' ? (
               snSelected ? (

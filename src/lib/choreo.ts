@@ -427,10 +427,11 @@ export function assertMaskOff(phase: string): void {
  *   I2: setSize called ONLY while content layer opacity == 0, SYNCHRONOUS in same task.
  *   I5: Cold gate applied ONLY on first-ever expand; collapse is NEVER gated.
  *   I7: 400ms watchdog force-finalizes with canary alert if the ack is lost.
- *   F2.2: Collapse: content-out (60ms) -> SYNCHRONOUS setSize(compact) ->
- *     native present-ack -> content-in (100ms). The veil NEVER lifts on a
- *     fixed frame count; it lifts only when Rust confirms the resized raster
- *     actually presented (gen-guarded against Tab-spam reordering).
+ *   v26-B1 masked instant swap: mask ON + opacity 0 (instant) -> layout swap
+ *     -> two rAF -> SYNCHRONOUS setSize -> native present-ack -> mask OFF +
+ *     opacity 1 (instant). Zero transitions; the veil lifts only when Rust
+ *     confirms the resized raster actually presented (gen-guarded against
+ *     Tab-spam reordering).
  */
 export function createPreviewLayoutController(options: {
   previewPaneRef: React.RefObject<HTMLDivElement | null>;
@@ -441,7 +442,6 @@ export function createPreviewLayoutController(options: {
   setPreviewPhase: (phase: PreviewPhase) => void;
   recordTransition?: (from: PreviewPhase, to: PreviewPhase, trigger: string) => void;
 }): LayoutTransitionController {
-  let timerId: number | null = null;
   let rafId: number | null = null;
   let watchdogId: number | null = null;
   let sampleRafId: number | null = null;
@@ -509,10 +509,6 @@ export function createPreviewLayoutController(options: {
   };
 
   const finalize = (targetState?: boolean) => {
-    if (timerId) {
-      window.clearTimeout(timerId);
-      timerId = null;
-    }
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -589,67 +585,55 @@ export function createPreviewLayoutController(options: {
     // This snap's generation: only its own present-ack may unveil it.
     const snapId = ++snapGen;
 
-    // F2 Protocol: content-out (60ms, opacity 0) -> SYNCHRONOUS setSize in
-    // same task -> native present-ack -> content-in (100ms, translateX
-    // settle). The veil NEVER lifts on a fixed frame count; it lifts only
-    // when Rust confirms the resized raster actually presented.
+    // v26-B1 masked instant swap, three tasks, zero transitions:
+    // task1: mask ON + content opacity 0 (instantaneous, same task).
+    // task2 (below): layout swap now while veiled; native resize after two
+    //   rAF so the new raster lands (window shows raw acrylic = invisible cut).
+    // task3 (beginContentIn): mask OFF + opacity 1 (instantaneous).
+    // Total invisible interval <=3 frames: an instant clean cut. Flash-safety
+    // is the ack gate, not fades.
     const prev = options.previewPhaseRef.current;
     options.previewPhaseRef.current = 'out';
     options.setPreviewPhase('out');
     activeTabPhase = 'out'; // v25-D2 mirror
-    options.previewPaneRef.current?.classList.add('preview-out');
+    options.previewPaneRef.current?.classList.add('preview-out', 'snap-veil');
     applyMask(options.previewPaneRef.current, 'preview-out', 'out');
+    applyMask(options.previewPaneRef.current, 'snap-veil', 'snap');
     if (options.recordTransition) {
       options.recordTransition(prev, 'out', next ? 'expand-out' : 'collapse-out');
     }
-
-    // Step 1: Wait 60ms content-out so content layer reaches opacity 0
-    timerId = window.setTimeout(() => {
-      // Step 2: Content layer opacity is 0. Commit the React layout first so
-      // Chromium lays out the target geometry, THEN resize natively on the
-      // next frame while still veiled (I2: resize still happens only while
-      // the veil holds).
-      options.previewPaneRef.current?.classList.add('snap-veil');
-      applyMask(options.previewPaneRef.current, 'snap-veil', 'snap');
-      options.previewOpenRef.current = next;
-      options.setPreviewOpen(next);
+    options.previewOpenRef.current = next;
+    options.setPreviewOpen(next);
+    rafId = requestAnimationFrame(() => {
       rafId = requestAnimationFrame(() => {
         rafId = null;
         const sent = setWindowPreviewSize(next, snapId);
-
-      options.previewPhaseRef.current = 'snap';
-      options.setPreviewPhase('snap');
-      activeTabPhase = 'snap'; // v25-D2 mirror
-      if (options.recordTransition) {
-        options.recordTransition('out', 'snap', next ? 'expand-snap' : 'collapse-snap');
-      }
-
-      // Step 3: reveal on the native present-ack (notifySnapPresented). No
-      // fixed rAF wait: resizes repaint asynchronously, and 2 rAFs routinely
-      // beat the new raster (the black Tab flash). If the resize was deduped
-      // (pixels unchanged), reveal immediately — no ack will come.
-      if (!sent) {
-        beginContentIn(next, snapId);
-      }
+        options.previewPhaseRef.current = 'snap';
+        options.setPreviewPhase('snap');
+        activeTabPhase = 'snap'; // v25-D2 mirror
+        if (options.recordTransition) {
+          options.recordTransition('out', 'snap', next ? 'expand-snap' : 'collapse-snap');
+        }
+        // Deduped resize (pixels unchanged): no ack will come, reveal now.
+        if (!sent) {
+          beginContentIn(next, snapId);
+        }
       });
-    }, 60);
+    });
   };
 
-  // Step 4: Content-in (100ms, translateX settle). Idempotent: only the
-  // current snap, while still awaiting its present, may begin it.
+  // v26-B1 task3: mask OFF + content opacity 1, instantaneous. The
+  // kids-veil covers the React-async commit for exactly one frame (no fade
+  // — instant cut), then lifts into the idle commit in the same frame task.
+  // Idempotent: only the current snap, while still awaiting its present,
+  // may begin it.
   const beginContentIn = (next: boolean, snapId: number) => {
     if (options.previewPhaseRef.current !== 'snap') return;
     if (snapId !== snapGen) return;
-    const html = document.documentElement;
 
-    // Invariant I5: Cold gate applies ONLY to first-ever expand
-    const isColdExpand = next && html.getAttribute('data-painted-expanded') !== '1';
-    if (isColdExpand) {
-      html.setAttribute('data-painted-expanded', '1');
-    }
-
-    // Lift veil and preview-out — onto presented pixels (ack) or unchanged
-    // pixels (deduped resize), never onto an unpainted surface.
+    // Lift veils onto presented pixels (ack) or unchanged pixels (deduped
+    // resize), never onto an unpainted surface — then cover the async
+    // React commit with the kids-veil for one frame.
     options.previewPaneRef.current?.classList.remove('snap-veil', 'preview-out');
     removeMask(options.previewPaneRef.current, 'snap-veil', 'in');
     removeMask(options.previewPaneRef.current, 'preview-out', 'in');
@@ -660,11 +644,6 @@ export function createPreviewLayoutController(options: {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
-    rafId = requestAnimationFrame(() => {
-      rafId = null;
-      contentEl?.classList.remove('kids-veil');
-      removeMask(document.getElementById('content'), 'kids-veil', 'in-commit');
-    });
 
     options.previewPhaseRef.current = 'in';
     options.setPreviewPhase('in');
@@ -673,7 +652,10 @@ export function createPreviewLayoutController(options: {
       options.recordTransition('snap', 'in', next ? 'expand-in' : 'collapse-in');
     }
 
-    timerId = window.setTimeout(() => {
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      contentEl?.classList.remove('kids-veil');
+      removeMask(document.getElementById('content'), 'kids-veil', 'in-commit');
       removeMask(document.getElementById('content'), 'kids-veil', 'idle');
       options.previewPhaseRef.current = 'idle';
       options.setPreviewPhase('idle');
@@ -682,10 +664,9 @@ export function createPreviewLayoutController(options: {
         window.clearTimeout(watchdogId);
         watchdogId = null;
       }
-      timerId = null;
       assertMaskOff('idle');
       assertLayoutRoot();
-    }, 100);
+    });
   };
 
   // Called by the preview-toggled ack listener when Rust confirms the resized
@@ -693,10 +674,6 @@ export function createPreviewLayoutController(options: {
   const notifySnapPresented = (gen: number) => {
     if (options.previewPhaseRef.current !== 'snap') return;
     if (gen !== snapGen) return;
-    if (timerId) {
-      window.clearTimeout(timerId);
-      timerId = null;
-    }
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = null;

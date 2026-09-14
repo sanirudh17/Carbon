@@ -577,18 +577,6 @@ html.wm-hiding .overlay-content {
               transform 70ms linear !important;
 }
 
-#content.content-fading-out,
-.overlay-content.content-fading-out {
-  opacity: 0;
-  transition: opacity 60ms linear;
-}
-
-#content.content-fading-in,
-.overlay-content.content-fading-in {
-  opacity: 1;
-  transition: opacity 100ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
 /* Subtle noise texture overlay to eliminate gradient banding */
 .overlay::before,
 .enlarged::before {
@@ -1611,7 +1599,6 @@ html:not([data-material="solid"]) .overlay-list .empty .sub {
   width: 1px;
   background: var(--glass-hairline);
   opacity: 0;
-  transition: opacity 60ms var(--ease-exit);
   pointer-events: none;
   z-index: 1;
 }
@@ -1623,25 +1610,19 @@ html:not([data-material="solid"]) .overlay-list .empty .sub {
 
 .preview.open::before {
   opacity: 1;
-  transition: opacity 120ms var(--ease-cream) 20ms;
 }
 
+/* v26-B3: main preview content snaps instantly; only the pane WIDTH slides. */
 .preview-inner {
   width: 480px;
   height: 100%;
   display: flex;
   flex-direction: column;
   opacity: 0;
-  transform: translateX(8px);
-  transition: opacity 60ms var(--ease-exit),
-              transform 0ms linear 60ms;
 }
 
 .preview.open > .preview-inner {
   opacity: 1;
-  transform: translateX(0);
-  transition: opacity 120ms var(--ease-cream) 20ms,
-              transform 120ms var(--ease-cream) 20ms;
 }
 
 .preview-head {
@@ -2645,15 +2626,13 @@ section:last-child {
   opacity: 1;
 }
 
+/* v26-B1: children snap with the veil — zero transitions, instant cut. */
 .overlay-preview > * {
   opacity: 0;
-  transform: translateX(6px);
-  transition: opacity 100ms cubic-bezier(0.16, 1, 0.3, 1), transform 100ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .overlay-preview:not(.collapsed) > * {
   opacity: 1;
-  transform: translateX(0);
 }
 
 /* Must come after the :not(.collapsed) rules (equal specificity) so a
@@ -2667,8 +2646,7 @@ section:last-child {
 
 .overlay-preview.preview-out {
   opacity: 0 !important;
-  transform: translateX(6px) !important;
-  transition: opacity 60ms linear, transform 60ms linear !important;
+  transition: none !important;
 }
 
 .overlay-preview.snap-veil {
