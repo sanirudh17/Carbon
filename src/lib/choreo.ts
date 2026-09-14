@@ -259,6 +259,8 @@ export function executeWindowShow(
 
             const tInteractable = performance.now();
             traceChoreo(`${windowName} first user-interactable reached in ${(tInteractable - tHotkey).toFixed(1)}ms`);
+            // v26-A4: machine-parseable hotkey-to-content latency budget (<=50ms p95 warm).
+            traceChoreo(`[LATENCY] ${windowName} hotkey-to-interactable=${(tInteractable - tHotkey).toFixed(1)}ms`);
 
             if (onRevealed) onRevealed();
           });
@@ -322,17 +324,16 @@ export function executeWindowHide(
     html.classList.remove('wm-hiding');
   };
 
-  // Cloak FIRST: the 90ms fade then plays invisibly behind the cloak
-  // instead of exposing the bare acrylic slab (close flash). The fade
-  // timing and cancel semantics below are unchanged, so re-show races behave
-  // exactly as before. NOTE: cancel during fade leaves the window cloaked;
-  // the re-show path re-runs the paint gate, whose painted ack uncloaks.
-  const cloak = invoke('cloak_window', { windowLabel: windowName }).catch(() => {});
-  cloak.finally(() => {
-    if (cancelled) return;
-    html.classList.add('wm-hiding', 'wm-hidden');
-    timer = window.setTimeout(finish, 90);
-  });
+  // v26-A3: single visible 70ms fade (content+glass together), THEN
+  // cloak+hide. No early cloak: the fade itself is the hide animation, and
+  // the html/#root opacity fades are gone (they risked the acrylic white
+  // fallback) — only #content fades, over the live glass slab.
+  html.classList.add('wm-hiding');
+  timer = window.setTimeout(() => {
+    invoke('cloak_window', { windowLabel: windowName }).catch(() => {});
+    html.classList.add('wm-hidden');
+    finish();
+  }, 70);
 
   return { cancel };
 }

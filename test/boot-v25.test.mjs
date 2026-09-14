@@ -29,16 +29,17 @@ test('v25-C1 prewarm forces first present unless genuinely on screen', () => {
 });
 
 // ── C1: bounded show recovery ────────────────────────────────────────
-test('v25-C1 500ms flash-safe show watchdog on every show path', () => {
+test('v25-C1 bounded show watchdog on every show path (v26-A2: 300ms retry + 60ms last-resort)', () => {
   const src = read('src-tauri/src/hotkey.rs');
   assert.match(src, /fn spawn_show_recovery/);
-  assert.match(src, /from_millis\(500\)/);
-  const overlaySites = (src.match(/spawn_show_recovery\(app_handle, "overlay", overlay_gen\)/g) || []).length;
-  const mainSites = (src.match(/spawn_show_recovery\(app_handle, "main", enlarged_gen\)/g) || []).length;
+  assert.match(src, /from_millis\(300\)/);
+  assert.match(src, /LAST-RESORT 60ms ramp/);
+  const overlaySites = (src.match(/spawn_show_recovery\(app_handle, ShowKind::Overlay\(opened_payload\.clone\(\)\), overlay_gen\)/g) || []).length;
+  const mainSites = (src.match(/spawn_show_recovery\(app_handle, ShowKind::Main, enlarged_gen\)/g) || []).length;
   assert.equal(overlaySites, 1, 'overlay show path watchdog');
   assert.equal(mainSites, 2, 'both enlarged show paths watchdog');
-  assert.match(src, /uncloak_overlay_if_current\(&app2, Some\(gen\)\)/);
-  assert.match(src, /uncloak_enlarged_if_current\(&app2, Some\(gen\)\)/);
+  assert.match(src, /let _ = app2\.emit\("overlay-opened", payload\)/);
+  assert.match(src, /last_resort_ramp_uncloak\(&app2, &kind, gen\)/);
 });
 
 // ── C1: single-instance overlay cloaks first ─────────────────────────

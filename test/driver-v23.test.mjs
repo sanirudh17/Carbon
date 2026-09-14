@@ -37,7 +37,7 @@ test('ADDENDUM v23 - Static Check: Event-driven show gate and zero fixed settle 
   );
 });
 
-test('ADDENDUM v23 - Static Check: OS-alpha masking and ramp in Rust hotkey module', () => {
+test('ADDENDUM v23 - Static Check: OS-alpha helpers retained, instant happy path (v26-A supersedes ramp)', () => {
   const hotkeyRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'hotkey.rs'), 'utf-8');
   assert.ok(
     hotkeyRs.includes('pub fn set_window_alpha'),
@@ -47,14 +47,19 @@ test('ADDENDUM v23 - Static Check: OS-alpha masking and ramp in Rust hotkey modu
     hotkeyRs.includes('pub fn ramp_window_alpha'),
     'hotkey.rs must define ramp_window_alpha'
   );
+  // v26-A1: happy-path uncloak pins full opacity, no ramp.
   assert.ok(
-    hotkeyRs.includes('set_window_alpha(&win, 0);') &&
-    hotkeyRs.includes('ramp_window_alpha(win.clone(), 0, 255, 100, expected_token, true);'),
-    'uncloak_overlay_if_current must set alpha 0 and start ramp on uncloak'
+    hotkeyRs.includes('set_window_alpha(&win, 255);'),
+    'ack-gated uncloak must pin alpha 255 (instant, no ramp)'
   );
   assert.ok(
-    hotkeyRs.includes('ramp_window_alpha(win.clone(), 0, 255, 100, expected_token, false);'),
-    'uncloak_enlarged_if_current must set alpha 0 and start ramp on uncloak'
+    !hotkeyRs.includes('ramp_window_alpha(win.clone(), 0, 255, 100'),
+    'no 100ms happy-path ramp may remain on either show path'
+  );
+  // v26-A2: ramp survives ONLY as the 60ms last resort after retry timeout.
+  assert.ok(
+    hotkeyRs.includes('ramp_window_alpha(win, 0, 255, 60, gen'),
+    'last-resort path must ramp 60ms after the retry times out'
   );
   assert.ok(
     !hotkeyRs.includes('SWP_NOACTIVATE | SWP_SHOWWINDOW | size_flag'),

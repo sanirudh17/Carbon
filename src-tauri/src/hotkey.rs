@@ -271,12 +271,14 @@ fn uncloak_overlay_if_current(app: &AppHandle, token: Option<u64>) {
             use windows::Win32::Graphics::Dwm::DwmFlush;
             let _ = DwmFlush();
         }
-        // I2 OS-ALPHA MASKING: Start at alpha 0, uncloak DWM, ramp to 255 over 100ms
-        set_window_alpha(&win, 0);
+        // v26-A1: instant uncloak at FULL opacity — no OS alpha ramp in the
+        // happy path. Flash-safety comes from the ack gate (present
+        // confirmed) + DwmFlush, not from fading in. Pin alpha 255 first in
+        // case a superseded ramp left it low (invisible while cloaked).
+        set_window_alpha(&win, 255);
         set_window_cloaked(&win, false);
-        ramp_window_alpha(win.clone(), 0, 255, 100, expected_token, true);
         crate::paste::log_diag(&format!(
-            "[SHOW_OVERLAY] uncloaked after forced present with OS-alpha ramp (0->255 over 100ms). T+{}ms",
+            "[SHOW_OVERLAY] uncloaked after forced present (instant, no ramp). T+{}ms",
             ms_since_boot()
         ));
     }
@@ -344,13 +346,12 @@ fn uncloak_enlarged_if_current(app: &AppHandle, token: Option<u64>) {
             use windows::Win32::Graphics::Dwm::DwmFlush;
             let _ = DwmFlush();
         }
-        // I2 OS-ALPHA MASKING: Start at alpha 0, uncloak DWM, ramp to 255 over 100ms
-        set_window_alpha(&win, 0);
+        // v26-A1: instant uncloak at FULL opacity (see overlay path).
+        set_window_alpha(&win, 255);
         set_window_cloaked(&win, false);
         MAIN_HAS_PAINTED.store(true, Ordering::SeqCst);
-        ramp_window_alpha(win.clone(), 0, 255, 100, expected_token, false);
         crate::paste::log_diag(&format!(
-            "[SHOW_MAIN] uncloaked after forced present with OS-alpha ramp (0->255 over 100ms). T+{}ms",
+            "[SHOW_MAIN] uncloaked after forced present (instant, no ramp). T+{}ms",
             ms_since_boot()
         ));
     }
@@ -382,42 +383,98 @@ pub fn ms_since_boot() -> u128 {
     BOOT_INSTANT.get().map(|t| t.elapsed().as_millis()).unwrap_or(0)
 }
 
-/// v25-C1 bounded show recovery. The cloak gate keeps an early (PREWARM)
-/// hotkey invisible until the renderer acks paint — but a dead or missed ack
-/// must never wedge the window invisible. 500ms after the *-opened emit, a
-/// still-cloaked current-generation show takes the same flash-safe
-/// alpha-ramp uncloak the ack path uses; it never shows unpainted content
-/// (uncloak forces present + DwmFlush + alpha 0 ramp first).
-fn spawn_show_recovery(app: &AppHandle, kind: &'static str, gen: u64) {
-    let app2 = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if kind == "overlay" {
-            if OVERLAY_SHOW_GEN.load(Ordering::SeqCst) != gen
+/// v25-C1 bounded show recovery -> v26-A2 last-resort ladder. The cloak gate
+/// keeps an early (PREWARM) hotkey invisible until the renderer acks paint.
+/// 300ms with no ack: keep cloaked, re-emit the *-opened event once (the
+/// frontend re-runs its gate for the same token). If the retry also times
+/// out after 300ms: last-resort uncloak with a 60ms alpha ramp, logged —
+/// this path must never fire in normal operation.
+#[derive(Clone)]
+enum ShowKind {
+    Overlay(OverlayOpenedPayload),
+    Main,
+}
+
+fn show_resolved(kind: &ShowKind, gen: u64) -> bool {
+    match kind {
+        ShowKind::Overlay(_) => {
+            OVERLAY_SHOW_GEN.load(Ordering::SeqCst) != gen
                 || get_overlay_phase() != OverlayPhase::Showing
                 || !OVERLAY_CLOAKED.load(Ordering::SeqCst)
-            {
-                return;
-            }
-            crate::paste::log_diag(&format!(
-                "[SHOW_OVERLAY] 500ms show watchdog: still cloaked with no painted-ack (gen {}). Flash-safe recovery uncloak. T+{}ms",
-                gen,
-                ms_since_boot()
-            ));
-            uncloak_overlay_if_current(&app2, Some(gen));
-        } else {
-            if ENLARGED_SHOW_GEN.load(Ordering::SeqCst) != gen
-                || !MAIN_CLOAKED.load(Ordering::SeqCst)
-            {
-                return;
-            }
-            crate::paste::log_diag(&format!(
-                "[SHOW_MAIN] 500ms show watchdog: still cloaked with no painted-ack (gen {}). Flash-safe recovery uncloak. T+{}ms",
-                gen,
-                ms_since_boot()
-            ));
-            uncloak_enlarged_if_current(&app2, Some(gen));
         }
+        ShowKind::Main => {
+            ENLARGED_SHOW_GEN.load(Ordering::SeqCst) != gen || !MAIN_CLOAKED.load(Ordering::SeqCst)
+        }
+    }
+}
+
+/// Last-resort uncloak: forced present + DwmFlush, then a short 60ms ramp
+/// from 0 so a not-yet-painted frame can never pop. Logged loudly.
+fn last_resort_ramp_uncloak(app: &AppHandle, kind: &ShowKind, gen: u64) {
+    let (label, is_overlay) = match kind {
+        ShowKind::Overlay(_) => ("overlay", true),
+        ShowKind::Main => ("main", false),
+    };
+    let current = if is_overlay {
+        OVERLAY_SHOW_GEN.load(Ordering::SeqCst)
+    } else {
+        ENLARGED_SHOW_GEN.load(Ordering::SeqCst)
+    };
+    if current != gen {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(label) {
+        present_window_now(&win);
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows::Win32::Graphics::Dwm::DwmFlush;
+            let _ = DwmFlush();
+        }
+        set_window_alpha(&win, 0);
+        set_window_cloaked(&win, false);
+        if !is_overlay {
+            MAIN_HAS_PAINTED.store(true, Ordering::SeqCst);
+        }
+        ramp_window_alpha(win, 0, 255, 60, gen, is_overlay);
+    }
+}
+
+fn spawn_show_recovery(app: &AppHandle, kind: ShowKind, gen: u64) {
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if show_resolved(&kind, gen) {
+            return;
+        }
+        let name = match &kind {
+            ShowKind::Overlay(_) => "SHOW_OVERLAY",
+            ShowKind::Main => "SHOW_MAIN",
+        };
+        crate::paste::log_diag(&format!(
+            "[{}] 300ms with no painted-ack (gen {}): keeping cloaked, retrying *-opened once. T+{}ms",
+            name,
+            gen,
+            ms_since_boot()
+        ));
+        match &kind {
+            ShowKind::Overlay(payload) => {
+                let _ = app2.emit("overlay-opened", payload);
+            }
+            ShowKind::Main => {
+                let _ = app2.emit("enlarged-opened", EnlargedOpenedPayload { token: gen });
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if show_resolved(&kind, gen) {
+            return;
+        }
+        crate::paste::log_diag(&format!(
+            "[{}] retry timed out (gen {}): LAST-RESORT 60ms ramp uncloak. Never normal — investigate. T+{}ms",
+            name,
+            gen,
+            ms_since_boot()
+        ));
+        last_resort_ramp_uncloak(&app2, &kind, gen);
     });
 }
 
@@ -1013,8 +1070,8 @@ pub fn handle_overlay_hotkey(app_handle: &AppHandle) {
         hide_gen: show_hide_gen,
     };
     let _ = app_handle.emit("overlay-opened", &opened_payload);
-    // v25-C1: bounded recovery if the painted-ack never arrives (cold boot).
-    spawn_show_recovery(app_handle, "overlay", overlay_gen);
+    // v26-A2: bounded retry-then-ramp recovery if the ack never arrives.
+    spawn_show_recovery(app_handle, ShowKind::Overlay(opened_payload.clone()), overlay_gen);
     let cached_opt = {
         let mut cache = OVERLAY_PREWARM_CACHE.lock().unwrap();
         if cache.is_none() {
@@ -1077,8 +1134,8 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
         let focus_res = main_win.set_focus();
         crate::paste::log_diag(&format!("[HOTKEY] main_win.show() -> {:?}, set_focus() -> {:?}, post-show is_visible={}", show_res, focus_res, main_win.is_visible().unwrap_or(false)));
         let _ = app_handle.emit("enlarged-opened", EnlargedOpenedPayload { token: enlarged_gen });
-        // v25-C1: bounded recovery if the painted-ack never arrives.
-        spawn_show_recovery(app_handle, "main", enlarged_gen);
+        // v26-A2: bounded retry-then-ramp recovery if the ack never arrives.
+        spawn_show_recovery(app_handle, ShowKind::Main, enlarged_gen);
         return;
     }
     let is_visible = is_main_visible() && main_win.is_visible().unwrap_or(false);
@@ -1113,8 +1170,8 @@ pub fn handle_enlarged_hotkey(app_handle: &AppHandle) {
             }
         });
         let _ = app_handle.emit("enlarged-opened", EnlargedOpenedPayload { token: enlarged_gen });
-        // v25-C1: bounded recovery if the painted-ack never arrives.
-        spawn_show_recovery(app_handle, "main", enlarged_gen);
+        // v26-A2: bounded retry-then-ramp recovery if the ack never arrives.
+        spawn_show_recovery(app_handle, ShowKind::Main, enlarged_gen);
     }
 }
 
