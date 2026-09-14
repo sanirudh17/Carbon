@@ -326,16 +326,19 @@ test('FLASHFIX - Tab: veil lifts on native present-ack (gen-guarded), never on f
   );
 });
 
-test('FLASHFIX2 - Main open: cloaked settle for the heavy tree', () => {
+test('FLASHFIX2 - Main open: gated instant show (v26 retires the 150ms settle)', () => {
   const choreoTsPath = path.join(SRC_DIR, 'lib', 'choreo.ts');
   const content = fs.readFileSync(choreoTsPath, 'utf-8');
   assert.ok(content.includes('settleMs: number = 0'), 'executeWindowShow must accept a cloaked settle');
-  assert.ok(content.includes('await new Promise'), 'settle must wait invisibly before unhide');
   const appPath = path.join(SRC_DIR, 'App.tsx');
   const app = fs.readFileSync(appPath, 'utf-8');
   assert.ok(
-    app.includes("executeWindowShow('main', undefined, 150)"),
-    'main open must settle 150ms cloaked for rows/images'
+    app.includes("executeWindowShow('main', undefined, 0, token)"),
+    'main open must run the zero-delay ack gate with a real token'
+  );
+  assert.ok(
+    !app.includes("executeWindowShow('main', undefined, 150)"),
+    'no tokenless 150ms boot settle may remain (it wedged cloaked-invisible)'
   );
 });
 

@@ -1080,11 +1080,22 @@ pub fn run() {
                         webview.label(),
                         crate::hotkey::ms_since_boot()
                     ));
-                    crate::vibrancy::set_webview_default_background(
-                        &webview,
-                        crate::vibrancy::WindowMaterial::Acrylic,
-                        "dark",
-                    );
+                    // v26-C1: seed the controller default from live settings
+                    // when available (Solid boots opaque = theme match BEFORE
+                    // navigation); otherwise transparent-first glass default.
+                    // Setup/prewarm re-assert the exact values before any
+                    // hidden window is shown.
+                    let (mat, theme) = webview
+                        .try_state::<crate::AppState>()
+                        .map(|s| {
+                            let g = s.settings.get();
+                            (
+                                crate::vibrancy::WindowMaterial::from_str(&g.window_material),
+                                g.theme,
+                            )
+                        })
+                        .unwrap_or((crate::vibrancy::WindowMaterial::Acrylic, "dark".to_string()));
+                    crate::vibrancy::set_webview_default_background(&webview, mat, &theme);
                 })
                 .build(),
         )

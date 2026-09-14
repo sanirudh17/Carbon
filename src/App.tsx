@@ -281,12 +281,18 @@ export function App() {
       doHide('hide-requested');
     });
 
-    // If initial mount and window is visible, run paint gate
+    // v26-C1 boot invariant: a window visible at mount WITHOUT a show token
+    // must never run the tokenless gate (Rust rejects tokenless uncloaks,
+    // which wedged a cloaked-invisible window). Re-cloak + hide to the warm
+    // state; the next genuine *-opened event carries a token and runs the
+    // same ack gate as hotkey shows (bounded per A2).
     getCurrentWindow()
       .isVisible()
       .then((vis) => {
         if (vis) {
-          cancelShow = executeWindowShow('main', undefined, 150);
+          traceChoreo('main boot visible without token: re-cloaking to warm state');
+          invoke('cloak_window', { windowLabel: 'main' }).catch(() => {});
+          getCurrentWindow().hide().catch(() => {});
         }
       })
       .catch(() => {});
