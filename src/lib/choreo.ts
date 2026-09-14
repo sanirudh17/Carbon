@@ -15,7 +15,7 @@ import { listen } from '@tauri-apps/api/event';
  *   I5: Cold gate (data-painted-<layout>) applies ONLY to the FIRST-EVER expand of a layout.
  *       Collapse is NEVER gated (raster is warm).
  *   I6: Text/label changes swap INSTANTLY: no opacity/transform transitions on text nodes.
- *   I7: Watchdog 250ms force-finalizes stuck states; dev OSD canary flashes red corner.
+ *   I7: Watchdog 300ms force-finalizes stuck states; dev OSD canary flashes red corner.
  */
 
 export type InvariantId = 'I1' | 'I2' | 'I3' | 'I4' | 'I5' | 'I6' | 'I7';
@@ -217,7 +217,7 @@ export function executeWindowShow(
         // v25-D2: never present masked-empty. A leaked veil (protocol idle)
         // is stale by definition, so clear it. An in-flight Tab owns its
         // veils: defer the unhide + painted invoke until it settles (Tab
-        // watchdog bounds this at 250ms; the Rust 500ms show watchdog
+        // watchdog bounds this at 300ms; the Rust 300+300 retry ladder
         // backstops a wedged protocol).
         const veils = readTabVeils();
         if (veils.out || veils.snap || veils.kids) {
@@ -388,6 +388,21 @@ export function clearTabVeils(reason: string): void {
   traceChoreo(`show gate cleared leaked tab veils (${reason})`);
 }
 
+// ── v26-D2: exactly one visible list root across Tab modes and views ──
+// The overlay mounts a single list (B2 conditional); this rAF-sampled
+// assertion fires if two lists ever paint together (the double-list frame).
+function assertSingleVisibleList(): boolean {
+  if (typeof document === 'undefined') return true;
+  const lists = Array.from(document.querySelectorAll('.overlay-list')).filter(
+    (el) => (el as HTMLElement).offsetParent !== null
+  );
+  if (lists.length > 1) {
+    reportViolation('I3', `Expected at most 1 visible list root, found ${lists.length}`);
+    return false;
+  }
+  return true;
+}
+
 // ── Invariant I3: Mask Lifecycle Helpers ──
 
 function applyMask(el: HTMLElement | null, className: string, phase: string): void {
@@ -458,6 +473,7 @@ export function createPreviewLayoutController(options: {
     let maxRoots = 1;
     const sample = () => {
       assertLayoutRoot();
+      assertSingleVisibleList();
       if (typeof document !== 'undefined') {
         const n = document.querySelectorAll(
           '[data-carbon-layout-root], [data-carbon-layout-layer="overlay"]'
@@ -573,12 +589,12 @@ export function createPreviewLayoutController(options: {
     // F2.3: layout-root count === 1 sampled every rAF during Tab toggles
     startLayoutRootSampling();
 
-    // Invariant I5 & I7: 250ms watchdog (was 600ms in legacy) force-finalizes if ack is lost.
-    const WATCHDOG_MS = 250;
+    // v26-D1: 300ms watchdog force-finalizes if the ack is lost.
+    const WATCHDOG_MS = 300;
     if (watchdogId) window.clearTimeout(watchdogId);
     watchdogId = window.setTimeout(() => {
-      reportViolation('I7', 'Preview transition watchdog triggered (>250ms, ack lost?)');
-      traceChoreo('[WATCHDOG_FINALIZE] watchdog triggered >250ms, executing flash-safe recovery');
+      reportViolation('I7', 'Preview transition watchdog triggered (>300ms, ack lost?)');
+      traceChoreo('[WATCHDOG_FINALIZE] watchdog triggered >300ms, executing flash-safe recovery');
       finalize(next);
     }, WATCHDOG_MS);
 
