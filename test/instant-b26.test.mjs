@@ -35,12 +35,17 @@ test('v26-B2 overlay mounts exactly one list and one searchbar', () => {
   assert.doesNotMatch(src, /overlay-list \$\{tab/);
 });
 
-// ── B3: opacity transitions deleted on preview panes ───────────────────
-test('v26-B3 no opacity/transform transitions on preview content', () => {
+// ── TAB-SMOOTH: overlay children mirror the main preview recipe ────────
+test('tab-smooth: overlay children animate exactly like main .preview-inner', () => {
   const css = read('src/index.css');
-  assert.doesNotMatch(css, /\.overlay-preview > \* \{\s*\n\s*opacity: 0;\s*\n\s*transform/);
+  const enterBlock = css.slice(
+    css.indexOf('.overlay-preview:not(.collapsed) > *'),
+    css.indexOf('.overlay-preview:not(.collapsed) > *') + 300
+  );
+  assert.match(enterBlock, /opacity: 1;/);
+  assert.match(enterBlock, /transition: opacity 120ms var\(--ease-cream\) 20ms,/);
+  assert.match(enterBlock, /transform 120ms var\(--ease-cream\) 20ms;/);
   assert.doesNotMatch(css, /content-fading-(out|in)/);
-  assert.doesNotMatch(css, /\.preview-inner \{\s*\n(?:.*\n){0,8}\s*transition:/);
   // Hide fade (A3) and hover easings survive.
   assert.match(css, /transition: opacity 70ms linear/);
   assert.match(css, /\.paste-menu-item:hover/);

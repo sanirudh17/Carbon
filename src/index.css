@@ -2631,13 +2631,22 @@ section:last-child {
   opacity: 1;
 }
 
-/* v26-B1: children snap with the veil — zero transitions, instant cut. */
+/* Tab content motion mirrors the main window preview (.preview-inner)
+   exactly: 120ms +20ms fade+slide in, 60ms fade out. The native window
+   snap stays instant behind the veil — only painted content animates, so
+   this adds zero flash surface (no timers, no protocol changes). */
 .overlay-preview > * {
   opacity: 0;
+  transform: translateX(8px);
+  transition: opacity 60ms var(--ease-exit),
+              transform 0ms linear 60ms;
 }
 
 .overlay-preview:not(.collapsed) > * {
   opacity: 1;
+  transform: translateX(0);
+  transition: opacity 120ms var(--ease-cream) 20ms,
+              transform 120ms var(--ease-cream) 20ms;
 }
 
 /* Must come after the :not(.collapsed) rules (equal specificity) so a
