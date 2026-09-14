@@ -84,17 +84,20 @@
   --glass-pill-text: rgba(255, 255, 255, 0.90);
   --glass-bg: var(--glass-panel-bg);
   --glass-surface: var(--glass-sidebar);
-  --inapp-blur: blur(20px) saturate(160%);
+  --inapp-blur: blur(20px) saturate(180%); /* v25(A): generator recipe unification */
   --app-window-bg: transparent;
+  /* ── Liquid-glass sheens (ADDENDUM v25-A; white/black alpha only) ── */
+  --glass-sheen-a: linear-gradient(to left top, rgba(255, 255, 255, 0.065), transparent 50%);
+  --glass-sheen-b: linear-gradient(to bottom, rgba(255, 255, 255, 0.039), transparent);
 
   /* ── Floating-surface Material Tokens (ADDENDUM v14) ── */
   --surface-float-glass: rgba(18, 18, 22, 0.62);
   --surface-float-solid: #15161B;
   --surface-float: var(--surface-float-glass);
   --surface-float-bg: var(--surface-float-glass);
-  --surface-float-border: 1px solid var(--glass-hairline);
+  --surface-float-border: 1px solid rgba(255, 255, 255, 0.12); /* v25(A): recipe border alpha */
   --surface-float-shadow: 0 24px 64px rgba(0, 0, 0, 0.50);
-  --surface-float-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --surface-float-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.10); /* v25(A): inset sheen */
   --backdrop-blur: blur(24px);
   --backdrop-dim: rgba(0, 0, 0, 0.30);
 }
@@ -105,7 +108,9 @@ html.win-overlay body {
   /* Same base tint as the library window (was the bluer --glass-panel-bg):
      both windows now composite from one identical base, so the preview
      panes read as the same color and transparency. */
-  background: var(--glass-base);
+  /* v25(A1): liquid-glass sheens layered above the base tint, below content.
+     No backdrop-filter here — OS acrylic already blurs the desktop. */
+  background: var(--glass-sheen-a), var(--glass-sheen-b), var(--glass-base);
   /* 8px matches the DWM ROUND arc exactly: a larger CSS arc leaves a
      blur-only band outside the CSS curve at the top corners (the mild
      protruding tabs). */
@@ -116,6 +121,8 @@ html.win-overlay body {
 body.win-library,
 html.win-library body {
   --glass-base: rgba(14, 14, 16, 0.72);
+  /* v25(A1): same liquid-glass sheen stack as the overlay window. */
+  background: var(--glass-sheen-a), var(--glass-sheen-b), var(--glass-base);
   /* Same 8px DWM-arc match as the overlay: the library's top corners
      showed the same mild intrusion with a 14px CSS arc. */
   border-radius: 8px;
@@ -192,7 +199,7 @@ html.win-library body {
   --glass-pill-text: rgba(0, 0, 0, 0.80);
   --glass-bg: var(--glass-panel-bg);
   --glass-surface: var(--glass-sidebar);
-  --inapp-blur: blur(20px) saturate(160%);
+  --inapp-blur: blur(20px) saturate(180%); /* v25(A) */
   --app-window-bg: transparent;
 
   /* ── Floating-surface Material Tokens (Light) (ADDENDUM v14) ── */
@@ -200,9 +207,9 @@ html.win-library body {
   --surface-float-solid: #FFFFFF;
   --surface-float: var(--surface-float-glass);
   --surface-float-bg: var(--surface-float-glass);
-  --surface-float-border: 1px solid var(--glass-hairline);
+  --surface-float-border: 1px solid rgba(0, 0, 0, 0.06); /* v25(A): light hairline */
   --surface-float-shadow: 0 24px 64px rgba(0, 0, 0, 0.18);
-  --surface-float-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.70);
+  --surface-float-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.35); /* v25(A): light inner */
   --backdrop-blur: blur(24px);
   --backdrop-dim: rgba(255, 255, 255, 0.25);
 }
@@ -210,7 +217,7 @@ html.win-library body {
 [data-theme="light"] body.win-overlay,
 html[data-theme="light"].win-overlay body,
 body.win-overlay[data-theme="light"] {
-  background: var(--glass-base);
+  background: var(--glass-sheen-a), var(--glass-sheen-b), var(--glass-base); /* v25(A1) */
 }
 
 [data-theme="light"] body.win-library,
@@ -4089,25 +4096,23 @@ section:last-child {
   align-items: center;
   text-align: center;
   background: rgba(16, 17, 21, 0.72);
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 16px;
+  backdrop-filter: var(--inapp-blur); /* v25(A): recipe unification (was 28px) */
+  -webkit-backdrop-filter: var(--inapp-blur);
+  border: var(--surface-float-border);
+  border-radius: 14px; /* v25(A): Carbon scale, never 36 */
   overflow: hidden;
   background-clip: padding-box;
   padding: 32px 28px;
   width: 100%;
   max-width: 320px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.50),
-              inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: var(--surface-float-shadow), var(--surface-float-highlight);
   animation: modalScaleIn 160ms var(--ease-out);
 }
 
 [data-theme="light"] .col-locked-card {
   background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.16),
-              inset 0 1px 0 rgba(255, 255, 255, 0.70);
+  border: var(--surface-float-border);
+  box-shadow: var(--surface-float-shadow), var(--surface-float-highlight);
 }
 
 .col-locked-icon {
@@ -4588,8 +4593,8 @@ section:last-child {
 
 .modal-card {
   background: var(--surface-float-bg);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: var(--inapp-blur); /* v25(A): recipe unification (was 24px) */
+  -webkit-backdrop-filter: var(--inapp-blur);
   border: var(--surface-float-border);
   border-radius: 14px;
   width: 340px;
@@ -6597,5 +6602,38 @@ html[data-material="solid"] .sn-content-preview {
   height: 100%;
   background: var(--accent);
   transition: width 160ms ease;
+}
+
+/* ═══════════ ADDENDUM v25 (A) — liquid-glass sheens on floats ═══════════
+   A2: modals, dropdowns, action panels and preview cards layer sheenA +
+   sheenB (static gradients, zero backdrop cost) above their base tint via
+   background-image, below content. Radius stays Carbon scale (12–14),
+   shadow stays Carbon 0 24px 64px, base stays the existing float token.
+   A3: solid mode kills sheens — the solid `background: … !important`
+   shorthands below already reset background-image to none; the explicit
+   guards here keep that true if those shorthands ever weaken.
+   A4: no backdrop-filter is added to any scrolling surface by this change;
+   list rows and the scrolling preview column keep plain translucent
+   backgrounds. The only scrolling backdrop surface remains the capped
+   (330px) Ctrl+K action panel, unchanged. A5: sheens/borders are
+   white/black alpha only — monochrome rule holds. */
+.paste-dropdown-menu,
+.action-modal,
+.modal-card,
+.col-locked-card,
+.context-menu-popover,
+.c-dropdown-list,
+.sn-help-pop {
+  background-image: var(--glass-sheen-a), var(--glass-sheen-b);
+}
+
+html[data-material="solid"] .paste-dropdown-menu,
+html[data-material="solid"] .action-modal,
+html[data-material="solid"] .modal-card,
+html[data-material="solid"] .col-locked-card,
+html[data-material="solid"] .context-menu-popover,
+html[data-material="solid"] .c-dropdown-list,
+html[data-material="solid"] .sn-help-pop {
+  background-image: none;
 }
 
