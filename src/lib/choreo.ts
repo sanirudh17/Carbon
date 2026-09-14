@@ -214,6 +214,22 @@ export function executeWindowShow(
           if (cancelled || epoch !== showEpoch) return;
         }
 
+        // v25-D2: never present masked-empty. A leaked veil (protocol idle)
+        // is stale by definition, so clear it. An in-flight Tab owns its
+        // veils: defer the unhide + painted invoke until it settles (Tab
+        // watchdog bounds this at 250ms; the Rust 500ms show watchdog
+        // backstops a wedged protocol).
+        const veils = readTabVeils();
+        if (veils.out || veils.snap || veils.kids) {
+          if (getTabPhase() === 'idle') {
+            clearTabVeils('show-gate-leaked');
+          } else {
+            traceChoreo(`${windowName} show gate deferred: tab protocol in flight`);
+            wait();
+            return;
+          }
+        }
+
         // Snap unhidden with NO transition while still cloaked (invisible),
         // BEFORE asking Rust to uncloak: the first composited frame is final
         // content, and no fade ever plays over bare acrylic (open flash).
@@ -332,6 +348,45 @@ export interface LayoutTransitionController {
   notifySnapPresented: (gen: number) => void;
 }
 
+// ── v25-D2: show paths never present masked-empty ──
+// Masks may exist ONLY inside the Tab protocol. The show gate clears leaked
+// veils (protocol idle) and defers the unhide + painted invoke while a Tab
+// transition owns its veils, so the forced present + alpha ramp can never
+// composite an empty/veiled frame (the post-release full-screen slab).
+export interface TabVeilState {
+  out: boolean;
+  snap: boolean;
+  kids: boolean;
+}
+
+/** Module mirror of the Tab protocol phase (single controller writer). */
+let activeTabPhase: PreviewPhase = 'idle';
+export function getTabPhase(): PreviewPhase {
+  return activeTabPhase;
+}
+
+export function readTabVeils(): TabVeilState {
+  if (typeof document === 'undefined') return { out: false, snap: false, kids: false };
+  const pane = document.querySelector('.overlay-preview');
+  const content = document.getElementById('content');
+  return {
+    out: pane?.classList.contains('preview-out') ?? false,
+    snap: pane?.classList.contains('snap-veil') ?? false,
+    kids: content?.classList.contains('kids-veil') ?? false,
+  };
+}
+
+export function clearTabVeils(reason: string): void {
+  if (typeof document === 'undefined') return;
+  const pane = document.querySelector('.overlay-preview') as HTMLElement | null;
+  pane?.classList.remove('preview-out', 'snap-veil');
+  document.getElementById('content')?.classList.remove('kids-veil');
+  removeMask(pane, 'preview-out', reason);
+  removeMask(pane, 'snap-veil', reason);
+  removeMask(document.getElementById('content'), 'kids-veil', reason);
+  traceChoreo(`show gate cleared leaked tab veils (${reason})`);
+}
+
 // ── Invariant I3: Mask Lifecycle Helpers ──
 
 function applyMask(el: HTMLElement | null, className: string, phase: string): void {
@@ -396,12 +451,23 @@ export function createPreviewLayoutController(options: {
 
   const startLayoutRootSampling = () => {
     if (sampleRafId) cancelAnimationFrame(sampleRafId);
+    // v25-D1: per-toggle evidence — max live roots across the transition.
+    // Branch A (dual-root crossfade) is rejected iff this stays 1; the
+    // residual artifact is Branch B (stale DC composite, <=3 frames).
+    let maxRoots = 1;
     const sample = () => {
       assertLayoutRoot();
+      if (typeof document !== 'undefined') {
+        const n = document.querySelectorAll(
+          '[data-carbon-layout-root], [data-carbon-layout-layer="overlay"]'
+        ).length;
+        if (n > maxRoots) maxRoots = n;
+      }
       if (options.previewPhaseRef.current !== 'idle') {
         sampleRafId = requestAnimationFrame(sample);
       } else {
         sampleRafId = null;
+        traceChoreo(`[TAB] toggle settled: maxRoots=${maxRoots}`);
       }
     };
     sampleRafId = requestAnimationFrame(sample);
@@ -481,6 +547,7 @@ export function createPreviewLayoutController(options: {
 
     options.previewPhaseRef.current = 'idle';
     options.setPreviewPhase('idle');
+    activeTabPhase = 'idle'; // v25-D2 mirror
     if (options.recordTransition) {
       options.recordTransition(prevPhase, 'idle', `finalize(${targetState})`);
     }
@@ -528,6 +595,7 @@ export function createPreviewLayoutController(options: {
     const prev = options.previewPhaseRef.current;
     options.previewPhaseRef.current = 'out';
     options.setPreviewPhase('out');
+    activeTabPhase = 'out'; // v25-D2 mirror
     options.previewPaneRef.current?.classList.add('preview-out');
     applyMask(options.previewPaneRef.current, 'preview-out', 'out');
     if (options.recordTransition) {
@@ -550,6 +618,7 @@ export function createPreviewLayoutController(options: {
 
       options.previewPhaseRef.current = 'snap';
       options.setPreviewPhase('snap');
+      activeTabPhase = 'snap'; // v25-D2 mirror
       if (options.recordTransition) {
         options.recordTransition('out', 'snap', next ? 'expand-snap' : 'collapse-snap');
       }
@@ -598,6 +667,7 @@ export function createPreviewLayoutController(options: {
 
     options.previewPhaseRef.current = 'in';
     options.setPreviewPhase('in');
+    activeTabPhase = 'in'; // v25-D2 mirror
     if (options.recordTransition) {
       options.recordTransition('snap', 'in', next ? 'expand-in' : 'collapse-in');
     }
@@ -606,6 +676,7 @@ export function createPreviewLayoutController(options: {
       removeMask(document.getElementById('content'), 'kids-veil', 'idle');
       options.previewPhaseRef.current = 'idle';
       options.setPreviewPhase('idle');
+      activeTabPhase = 'idle'; // v25-D2 mirror
       if (watchdogId) {
         window.clearTimeout(watchdogId);
         watchdogId = null;
