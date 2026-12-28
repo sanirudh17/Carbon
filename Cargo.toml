@@ -1,0 +1,266 @@
+[package]
+name = "carbon"
+version = "1.0.0"
+description = "A local-first clipboard manager for Windows"
+edition = "2024"
+
+[workspace]
+members = ["engine"]
+exclude = ["third_party"]
+
+[features]
+# The real Carbon: its own data folder, one running copy, start with Windows, updates.
+release = ["carbon-engine/release"]
+
+[dependencies]
+# Rune dev @ 6e57ad774e94b3409cd24ba138678b43e7e9ff5a, kept in third_party/ so the build never moves under us.
+# Opt into only the features Carbon uses (omitting media/WASAPI, spellcheck/hunspell, unused image codecs,
+# embedded Inter fallback fonts, and non-Windows platform backends).
+rune = { path = "third_party/rune/crates/rune", default-features = false, features = [
+    "a11y-tree", "aat", "accessibility", "app-drag", "autohint", "cpu-boot",
+    "desktop-shell", "devtools", "full-runtime", "headless", "icons", "jpeg",
+    "json", "layer-effects", "partial-damage", "png", "retained-paint", "svg",
+    "svg-raster", "text-edit", "text-full", "text-selection", "tt-hinting",
+    "uber-shaders", "virtual-list", "wgsl-compiler", "windows-system-material",
+] }
+rune-kit = { path = "third_party/rune/crates/rune-kit", default-features = false, features = ["markdown"] }
+
+carbon-engine = { path = "engine" }
+serde_json = "1"
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Registry"] }
+chrono = "0.4"
+regex = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+# Rune's checks of itself end the app when one fails. Releases are built without them, and so is this version,
+# as it is used; the tests keep them.
+[profile.dev]
+debug-assertions = false
+opt-level = 0
+debug = 0
+codegen-units = 4
+incremental = false
+# Smaller pieces: with one compiler thread only one is worked on at a time, so it needs less memory.
+# Carbon's own two parts keep the checks: the quiet tests stay off the real clipboard by them.
+[profile.dev.package.carbon]
+debug-assertions = true
+opt-level = 1
+codegen-units = 48
+incremental = true
+[profile.dev.package.rune-el]
+codegen-units = 96
+opt-level = 1
+[profile.dev.package.rune-host]
+codegen-units = 96
+opt-level = 1
+[profile.dev.package.rune]
+codegen-units = 96
+opt-level = 1
+[profile.dev.package.oar-ocr]
+opt-level = 3
+[profile.dev.package.oar-ocr-core]
+opt-level = 3
+# Opening pictures and the history is as quick in test builds as in real ones.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.gif]
+opt-level = 3
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+# The interface runs optimised here too, or every menu and scroll would lag. Built once, then kept.
+[profile.dev.package.rune-alloc]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-core]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-codecs]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-deflate]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-edit]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-font]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-gpu]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-image]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-jpeg]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-json]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-justify]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-kit]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-kit-core]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-layout]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-markdown]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-motion]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-paint]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-present]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-render-core]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-render-fx]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-runtime]
+opt-level = 1
+codegen-units = 96
+[profile.dev.package.rune-runtime-a11y]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-runtime-paint]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-shape]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-shell]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-svg]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-text]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-text-fonts]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-text-raster]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-text-types]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-time]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-transfer]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-unicode]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-vector]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-wgsl]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-wgsl-gpu]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-win-com]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-win32]
+opt-level = 1
+codegen-units = 16
+[profile.dev.package.rune-window]
+opt-level = 1
+codegen-units = 16
+[profile.dev.build-override]
+debug = 0
+opt-level = 0
+# What people run. Built for size; pictures, search, text recognition and the history for speed. No optimising
+# across libraries, which takes more memory than there is. `scripts/guard.ps1` picks how many threads memory allows.
+[profile.release]
+opt-level = "s"
+lto = "off"
+codegen-units = 16
+debug = 0
+strip = true
+panic = "unwind"
+# Searching stays built for speed. The largest library in small pieces, which keeps the compiler's memory down.
+[profile.release.package.regex-automata]
+opt-level = 2
+[profile.release.package.memchr]
+opt-level = 2
+[profile.release.package.aho-corasick]
+opt-level = 2
+[profile.release.package.rune-runtime]
+codegen-units = 64
+[profile.release.package.carbon]
+codegen-units = 64
+# Tools that only run while building.
+[profile.release.build-override]
+opt-level = 0
+codegen-units = 16
+# Pictures, text recognition and the history do the heavy sums.
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.simd-adler32]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.zune-core]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.gif]
+opt-level = 3
+[profile.release.package.libsqlite3-sys]
+opt-level = 3
+[profile.release.package.imageproc]
+opt-level = 3
+[profile.release.package.oar-ocr]
+opt-level = 3
+[profile.release.package.oar-ocr-core]
+opt-level = 3
+[profile.test]
+debug-assertions = true
+[profile.dev.package.carbon-engine]
+debug-assertions = true

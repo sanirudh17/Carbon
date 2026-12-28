@@ -1,47 +1,11 @@
-# Logs
-logs
+/target
+/dist
 *.log
-_measure/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-node_modules
-dist
-dist-ssr
-*.local
-
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
-.idea
-.DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
-
-# Rust build artifacts
-src-tauri/target
-
-# Bundled binaries (fetched per-machine, ~164 MB, not committed)
-src-tauri/binaries/
-src-tauri/icon-source.png
-
-# Tauri bundle output
-src-tauri/target/release/bundle/
-
-# Env
-.env
-.env.local
-
-# Updater signing keys (private — never commit)
-.updater-key*
-
-# Local comparison captures and build tooling
-.validation/
-.taste-skill/
-.taste-direction.txt
+__pycache__/
+# The framework has a repository of its own: anomalyco/rune at 6e57ad774e94b3409cd24ba138678b43e7e9ff5a
+/third_party
+# Private clips
+/rescue-*/
+# The text reader's model, downloaded by the app
+/assets/ocr/*
+!/assets/ocr/PP-OCR-LICENSE.txt

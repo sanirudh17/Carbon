@@ -1,0 +1,3 @@
+[build]
+# For cargo run by hand. scripts/build.sh chooses by free memory instead.
+jobs = 3

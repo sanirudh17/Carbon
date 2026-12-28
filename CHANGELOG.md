@@ -2,6 +2,36 @@
 
 All notable changes to [Carbon](https://github.com/sanirudh17/Carbon) are documented here.
 
+## [1.0.0] - 2026-12-28
+
+Carbon 1.0 is a complete rewrite. It is a native app now, built with [Rune](https://github.com/anomalyco/rune) instead of a browser inside a window, with a new look in glass or solid.
+
+**Updating from 0.1:** your clips, favorites, collections, snippets and settings come along, and the old history is copied before anything changes. Afterwards, don't go back to 0.1 with the same history: it can delete older clips.
+
+**Text recognition is now a separate download.** That makes the installer half the size. Turn it on again in Settings, Behavior.
+
+### New
+- **Work sessions:** everything you copy goes into one place, in order, with the page it came from
+- **Reminders** on a clip, at a time you pick or type
+- **Screenshots of tables** become real tables for spreadsheets and Markdown
+- **Paste to fit the app**, paste by typing, paste only the error from a log, or a list one piece at a time
+- **Back to the source:** open the web page a copy came from
+- **Split** quick copies that were merged into one clip
+- **Coding agents** can search your clips over MCP. Off until you allow it, without secrets
+- Name a clip, undo a delete, save a clip as a file, and search that forgives typos
+- Hide Carbon from screen sharing
+- Keep each type of clip for a time of its own
+- Almost every shortcut can be changed
+
+### Better
+- Text, Markdown, code, links and files are told apart far more reliably
+- Dragging clips into browsers, terminals and coding agents
+- Image previews are sharp from the first moment
+
+### Good to know
+- Windows may show "Windows protected your PC" on a fresh download, because the installer has no paid certificate. Choose More info, then Run anyway.
+- The Tauri version stays in the `tauri` branch, and its installers on the Releases page.
+
 ## [0.1.23] - 2026-11-22
 
 A focused reliability and UX release delivering universal text drag-and-drop across terminals, coding agents, Electron CLI hosts, and GPUI applications, distinct 3-mode Quick Overlay placement, reliable opt-in post-paste/post-drop deselection in web search bars, and native drag hot-path hardening.
